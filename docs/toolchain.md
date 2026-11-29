@@ -15,12 +15,12 @@
 | Android Build-Tools | 36 | `36.0.0`（另有 34/35/37） | 可用 |
 | Android NDK | arm64 目标 | `28.2.13676358`（r28c） | 可用 |
 | adb | 可用 | `1.0.41` / `37.0.0-14910828` | 可用（无设备连接） |
-| Gradle | 可用 | 无 CLI；缓存的 wrapper 分发全部启动失败 | **缺口** |
+| Gradle | 可用（走 wrapper） | 无独立 CLI（按设计不装）；坏缓存已删除，等骨架自带的 wrapper 下载 | 待骨架 |
 | Git | 可用 | `2.56.1.windows.1` | 可用 |
 | Go | 1.22+ | `go1.27.4` | 可用 |
 | Python | 可用 | `3.13.12` / pip `26.2.2` | 可用 |
 | 7-Zip | 可用 | `26.05` | 可用（不在 PATH） |
-| zstd | 可用 | 未安装 | **缺口** |
+| zstd | 可用 | `1.6.0` | 可用 |
 
 ## 逐项明细
 
@@ -36,8 +36,9 @@ $ where java
 C:\Program Files\Microsoft\jdk-17.0.19.10-hotspot\bin\java.exe
 ```
 
-- 版本满足 17 要求，AGP 8.x / Gradle 8.x-9.x 都接受。
-- **`JAVA_HOME` 未设置**（为空）。Gradle 会用 PATH 上的 `java`，但显式配置更稳，见文末待办。
+- 版本满足 17 要求，AGP 8.x 要求 Gradle ≥ 8.7 + JDK 17，满足。
+- **`JAVA_HOME` 已设为用户级**（2026-11-29）：`C:\Program Files\Microsoft\jdk-17.0.19.10-hotspot`。此前为空，是 Gradle 起不来的直接原因之一。已通过 `[Environment]::GetEnvironmentVariable("JAVA_HOME","User")` 读回确认；已开着的 shell / 进程需要重启才会继承新值。
+- **`ANDROID_NDK_HOME` 故意不设**：项目没有 native 代码，NDK 只在需要交叉编译 proot 二进制时才用，到时再设。
 
 ### Android SDK
 
@@ -85,11 +86,10 @@ List of devices attached
 
 结论：**adb 可用，当前未连接设备**。手机插上并开启 USB 调试后需要重新采集本节。
 
-### Gradle — 缺口
+### Gradle — 走 wrapper，不装 CLI
 
-- `where gradle` 无结果：**没有独立安装的 Gradle CLI，也不在 PATH**。
-- `~/.gradle/wrapper/dists` 里有缓存分发：`gradle-8.9-bin`、`gradle-9.1.0-all`、`gradle-9.2.0-bin`、`gradle-9.4.1-bin`（`gradle-8.14.3-all` 只有一个空目录）。
-- 直接调用其中任一个 `bin/gradle.bat --version` 都启动失败，例如：
+- `where gradle` 无结果：**没有独立安装的 Gradle CLI，也不在 PATH**，这是有意的：一律用每个工程自带的 wrapper，避免版本漂移。
+- 2026-11-29 之前 `~/.gradle/wrapper/dists` 里有四份缓存分发（`gradle-8.9-bin`、`gradle-9.1.0-all`、`gradle-9.2.0-bin`、`gradle-9.4.1-bin`），全部启动失败：
 
 ```
 $ ...\gradle-9.2.0-bin\...\gradle-9.2.0\bin\gradle.bat --version
@@ -98,11 +98,18 @@ java.lang.IllegalArgumentException: Cannot find JAR 'kotlin-compiler-embeddable-
   '...\gradle-9.2.0'
 ```
 
-  `gradle-8.9` 报同样的错（缺 `kotlin-compiler-embeddable-1.9.23.jar`），`gradle-9.4.1` 缺 `2.3.0.jar`。
+  原因是缓存分发被部分删除过（缺 `kotlin-compiler-embeddable` 的 jar），不是版本不兼容。
+- **已处理**：这四个目录整体删除，`dists/` 下只保留原本就是空的 `gradle-8.14.3-all`（未动）。
 
-  判断：缓存分发被部分删除过（`lib/` 里 jar 数量虽多，但 Kotlin 编译器那几个不见了），不是版本不兼容。
+当前状态：**本机没有可运行的 Gradle**，等 `app/` 骨架导入后由 `gradlew.bat` 自行下载（版本由骨架里的 `gradle/wrapper/gradle-wrapper.properties` 固定，8.x）。首次运行的期望命令：
 
-结论：**当前无法执行任何 Gradle 构建**，包括生成 wrapper。这挡住了 `app/` 的验证，也挡住了 apk CI 在本地复现。需要你决定怎么补（见文末）。
+```powershell
+.\gradlew.bat --version
+```
+
+**尚未执行**：wrapper 随骨架一起提交，骨架未到，所以这条命令现在还无法运行。骨架导入后第一件事就是跑它并记录实际输出。
+
+若骨架里缺 `gradle-wrapper.jar`，退路是：下载官方 Gradle 8.10 zip 解到 `D:\tools\gradle`（**不进 PATH**），只用它跑一次 `gradle wrapper --gradle-version 8.10` 生成 wrapper，之后一律走 wrapper。
 
 ### Git
 
@@ -141,9 +148,17 @@ pip 26.2.2 from C:\Users\35015\miniconda3\Lib\site-packages\pip (python 3.13)
 ### 压缩工具
 
 - 7-Zip `26.05`，位于 `C:\Program Files\7-Zip\7z.exe`，**不在 PATH**（需写全路径或调用时加目录）。
-- **zstd 未安装**：`zstd --version` → 找不到命令；在 `Program Files`、`Program Files (x86)`、`LocalAppData\Programs` 下递归搜索也没有 `zstd.exe`。
+- **zstd `1.6.0`**，2026-11-29 通过 `winget install --id Meta.Zstandard` 安装：
 
-影响：rootfs 若采用 zstd 压缩则当前无法在本地打包/解包；7z 可用，可先用它。
+```
+$ zstd --version
+*** Zstandard CLI (64-bit) v1.6.0, by Yann Collet ***
+
+$ where zstd
+C:\Users\35015\AppData\Local\Microsoft\WinGet\Packages\Meta.Zstandard_Microsoft.Winget.Source_8wekyb3d8bbwe\zstd-v1.6.0-win64\zstd.exe
+```
+
+  安装时 winget 已把该目录加进 PATH，已开着的 shell 需要重启才能直接调用。rootfs 打包用 zstd（见 [scripts/build-rootfs.md](../scripts/build-rootfs.md)）；GitHub 的 ubuntu runner 自带 zstd，不冲突。
 
 ### 其它
 
@@ -154,10 +169,23 @@ pip 26.2.2 from C:\Users\35015\miniconda3\Lib\site-packages\pip (python 3.13)
 | CMake | 3.22.1 | SDK 内置，NDK 构建可用 |
 | 磁盘 `D:` | 空闲约 196 GiB | 工作目录 `D:\Amp` 所在盘 |
 
-## 缺口与待你决定
+### 本机配置（不提交）
 
-1. **Gradle（阻塞 `app/` 构建）**。可选：装独立 Gradle（winget/choco/scoop 或官方 zip）后生成 wrapper 并把 `gradlew` 提交；或删掉损坏的缓存让 wrapper 重新下载（仍需要一次能跑的 Gradle 来生成 wrapper jar）。倾向后者 + 固定一个版本写进 `gradle/wrapper/gradle-wrapper.properties`。
-2. **zstd（可能阻塞 rootfs 打包）**。如果用 zstd 打包就需要装；如果用 7z/`tar` 就可以先不动。
-3. **`JAVA_HOME` / `ANDROID_NDK_HOME` 未设置**。建议设为用户级环境变量（JDK 路径、NDK `28.2.13676358` 路径）。这会改动本机全局环境，等你确认后我再设。
+| 项 | 值 | 位置 |
+| --- | --- | --- |
+| `JAVA_HOME` | `C:\Program Files\Microsoft\jdk-17.0.19.10-hotspot` | 用户级环境变量 |
+| Android SDK | `C:\Users\35015\AppData\Local\Android\Sdk` | 仓库根 `local.properties` 的 `sdk.dir`（已在 `.gitignore` 中） |
+| `ANDROID_NDK_HOME` | 故意未设置 | — |
 
-以上三项都**没有自动安装或自动修改**，按约定先报给你。
+`local.properties` 是每台机器各自生成的本地文件，不要提交；`git check-ignore local.properties` 应命中 `.gitignore`。
+
+## 处理记录与剩余阻塞
+
+| 问题 | 处理 | 状态 |
+| --- | --- | --- |
+| Gradle 缓存分发损坏 | 删除 `gradle-8.9-bin`、`gradle-9.1.0-all`、`gradle-9.2.0-bin`、`gradle-9.4.1-bin`，保留空的 `gradle-8.14.3-all`；不装独立 CLI | 已处理，等骨架的 wrapper |
+| zstd 缺失 | `winget install --id Meta.Zstandard`（`1.6.0`） | 已处理 |
+| `JAVA_HOME` 为空 | 设为用户级，指向 JDK 17 | 已处理 |
+| `ANDROID_NDK_HOME` | 不设（无 native 代码） | 按要求不设 |
+| CI 因账号账单无法运行 job | YAML 无问题；已提供本地替代 `scripts/build-apk.ps1`、`scripts/build-rootfs.md` | 待账号侧处理 |
+| `app/` 骨架 | 由另一个线程产出，尚未导入 | 待 URL |

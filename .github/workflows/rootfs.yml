@@ -23,3 +23,4 @@ jobs:
           echo "input:  sandbox/overlay/ (base, tools, supervisor, agents)"
           echo "output: a distribution-ready rootfs artifact"
           echo "note:   systemd is not used; supervisor is s6 or tini + supervisor"
+          echo "steps:  scripts/build-rootfs.md (single source of truth for the commands)"

@@ -40,6 +40,7 @@ v1 只实现 **PRoot 后端**。仓库当前处于地基阶段：目录、文档
 app/                Android 工程（前端）
 api/                Go module（控制面）
 sandbox/overlay/    rootfs 里要放的文件，按层组织
+scripts/            本地构建脚本（CI 账单恢复前的替代路径）
 docs/               设计文档
 .github/workflows/  CI 空壳
 ```

@@ -25,3 +25,4 @@ jobs:
           echo "apk build is not implemented yet"
           echo "target: arm64-v8a, compileSdk 36, minSdk TBD"
           echo "terminal: tmux + xterm.js (WebView), no custom pty layer"
+          echo "local fallback: scripts/build-apk.ps1 (same commands, no duplication)"
