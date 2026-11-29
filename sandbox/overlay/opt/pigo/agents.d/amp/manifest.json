@@ -1,0 +1,17 @@
+{
+  "bin": "/usr/local/bin/amp",
+  "args": ["--no-tui", "--runner-id", "phone", "--dir", "/workspace"],
+  "workdir": "/workspace",
+  "autostart": true,
+  "restart": "always",
+  "policy": "always",
+  "health": { "type": "none" },
+  "requires_layers": ["extra"],
+  "description": "Amp CLI runner. `always` policy on purpose: the phone must keep accepting remote work, so the idle reaper never pauses it. amp self-updates hourly; restart=always catches that exit.",
+  "chat": {
+    "bin": "/usr/local/bin/amp",
+    "adapter": "headless",
+    "args": ["-x", "{prompt}"],
+    "stream_format": "text"
+  }
+}

@@ -1,131 +1,117 @@
-# agents.d manifest
+# agents.d 与聊天适配器
 
-pi-go 不为任何单个 agent 写特例分支。所有 agent 都通过 `agents.d/` 下的 manifest 描述，控制面（`api/`）读取 manifest 后完成安装、启动与监管。
+一个 agent 由 `agents.d/<name>/manifest.json` 声明。控制面启动时扫描该目录，
+校验失败只让这一个 unit 变成 `invalid`，不影响 sshd 和控制面。
 
-> 本文档是**草案**：控制面尚未实现，字段名在实现前还可以调整。但"用 manifest 描述、不为单个 agent 加分支"这条原则不变。
+## manifest
 
-## 1. 位置
-
+```json
+{
+  "bin": "/usr/local/bin/pi",
+  "args": ["--no-tui", "--dir", "/workspace"],
+  "env": { "FOO": "bar" },
+  "workdir": "/workspace",
+  "autostart": true,
+  "restart": "always",
+  "policy": "on-demand",
+  "idle_timeout_sec": 600,
+  "min_mem_mb": 1600,
+  "max_restarts": 0,
+  "requires_layers": ["extra"],
+  "health": { "type": "tcp", "target": "127.0.0.1:2222", "timeout_sec": 3 },
+  "chat": {
+    "bin": "/usr/local/bin/pi",
+    "adapter": "rpc",
+    "args": [],
+    "stream_format": "jsonl"
+  }
+}
 ```
-/workspace/agents.d/<id>.yaml
-```
 
-- 一个文件一个 agent，文件名即 `id`。
-- manifest 放在 `/workspace` 下，因此属于用户可写区，可以随 rootfs 重建而丢失，也可以通过文件导入流程重建。需要长期保留的 manifest 应放在仓库里（例如 `sandbox/overlay/agents.d/`）随 rootfs 一起打包。
+- `bin` 必须在 `/usr`、`/bin`、`/sbin`、`/opt/pigo` 下；`/workspace` 被有意排除，
+  防止可写目录被当成 autostart 载荷。
+- `restart`: `always` | `on-failure` | `never`。崩溃退避 1s→2s→4s→8s→16s→30s 封顶，
+  连续运行超过 60s 的进程重启后重新从 1s 开始（amp 约每小时自更新，不能被 30s 退避拖住）。
+- `policy`: `always` 不被空闲回收；`on-demand` 在没有终端会话且空闲超过
+  `idle_timeout_sec` 时暂停，下次访问/`start` 再拉起。全局设置切到 `always` 会禁用暂停。
+- `min_mem_mb`: 内存守门。`/proc/meminfo` 的 `MemAvailable` 低于该值时 unit 进入
+  `blocked`，原因写进 `/api/status`（例如 1B Q4 模型按 1600 MiB 设）。
+- `requires_layers`: 例如 `["extra"]`，rootfs extra 层没解压完就不启动。
 
-## 2. 字段
+## 三份适配器
 
-| 字段 | 类型 | 必填 | 说明 |
+UI 不绑定传输方式，只渲染归一化事件：
+
+| 适配器 | 用于 | 事件 | 输入 |
 | --- | --- | --- | --- |
-| `id` | string | 是 | 唯一标识，小写字母/数字/连字符，与文件名一致 |
-| `name` | string | 是 | 展示名 |
-| `version` | string | 是 | manifest 自身版本，用于后续兼容性判断 |
-| `arch` | list | 是 | 支持的架构，目前只有 `arm64` |
-| `rootfs` | string | 是 | 兼容的 rootfs 标识，例如 `ubuntu-24.04` |
-| `entrypoint` | string | 是 | 沙箱内绝对路径的可执行文件 |
-| `args` | list | 否 | 默认参数 |
-| `workdir` | string | 是 | 启动工作目录，必须在 `/workspace` 下 |
-| `env` | map | 否 | 追加环境变量，不允许覆盖 supervisor 注入的保留变量 |
-| `terminal` | object | 否 | 终端需求，见下 |
-| `install` | object | 是 | 二进制来源，见下 |
-| `supervise` | object | 否 | 监管策略，见下 |
-| `healthcheck` | object | 否 | 就绪探测，见下 |
+| `rpc`（首选） | Pi `--mode rpc` | `assistant_delta` / `tool_call` / `tool_result` / `ui_request` / `status` | `prompt` / `steer` / `follow_up` / `abort` |
+| `headless` | 有 `-x`/`-p`/`--print` 的 CLI（例如 amp） | 每轮一个子进程；`stream_format: text` 或 `jsonl` | 每轮 prompt |
+| `pty` | 只有 TUI 的 agent（兜底） | `pty_data`（base64） | 原始按键 |
 
-### 2.1 `terminal`
+`adapter: "auto"` 时运行期探测：`<bin> --help` 里出现 `--mode rpc` + `--session-id` → `rpc`；
+出现 `-x`/`--print`/`--output-format` → `headless`；否则 `pty`。探测结果缓存在控制面。
 
-| 字段 | 说明 |
-| --- | --- |
-| `mode` | `tmux` 或 `none`。需要 TUI 的 agent 必须用 `tmux` |
-| `session_prefix` | tmux 会话名前缀，用于避免多个 agent 撞名 |
+## Pi RPC 映射（已实现，`api/internal/adapter/rpc.go`）
 
-固定使用 tmux + xterm.js（WebView），manifest 不提供"自定义 pty 实现"的开关。原因见 [isolation.md](isolation.md) 3.2 节：TUI 会探测 DA1、OSC 10/11/12、Kitty 图形、`2026`/`2027`/`1016`/`2031`、XTGETTCAP。
+每个会话一个常驻子进程：
 
-### 2.2 `install`
-
-| 字段 | 说明 |
-| --- | --- |
-| `method` | 目前只有 `copy-in`：经用户授权后流式复制进沙箱 |
-| `source` | 下载 URL 或用户提供的本地文件标识 |
-| `target` | 沙箱内目标绝对路径，建议 `/opt/<id>/` |
-| `sha256` | 校验值，必填。校验失败必须中止安装 |
-| `size` | 可选，字节数，用于提前做空间/内存预算 |
-
-`install` 不允许表达"bind 一个宿主目录进来"的语义——那是安全边界变更，见 [AGENTS.md](../AGENTS.md) 第 3 节。
-
-### 2.3 `supervise`
-
-| 字段 | 说明 |
-| --- | --- |
-| `restart` | `always` / `on-failure` / `never` |
-| `self_update` | agent 是否自行更新。`amp` 为 `true`（约每小时检查、12 小时内在无线程时重启） |
-| `grace_seconds` | 优雅退出等待秒数 |
-
-`self_update: true` 时 supervisor 必须把"进程主动重启"与"崩溃"区分开，不能按崩溃处理，也不能反复强拉造成重启风暴。
-
-### 2.4 `healthcheck`
-
-| 字段 | 说明 |
-| --- | --- |
-| `command` | 沙箱内执行的探测命令 |
-| `interval_seconds` | 间隔 |
-| `timeout_seconds` | 单次超时 |
-
-## 3. 示例
-
-`/workspace/agents.d/amp.yaml`：
-
-```yaml
-id: amp
-name: Amp CLI
-version: "1"
-arch: [arm64]
-rootfs: ubuntu-24.04
-entrypoint: /opt/amp/bin/amp
-args: ["--no-tui"]
-workdir: /workspace
-env:
-  TERM: xterm-256color
-terminal:
-  mode: tmux
-  session_prefix: amp
-install:
-  method: copy-in
-  source: https://example.com/amp-linux-arm64
-  target: /opt/amp/bin/amp
-  sha256: "0000000000000000000000000000000000000000000000000000000000000000"
-supervise:
-  restart: on-failure
-  self_update: true
-  grace_seconds: 10
-healthcheck:
-  command: /opt/amp/bin/amp version
-  interval_seconds: 60
-  timeout_seconds: 10
+```
+pi --mode rpc --session-id <session> --session-dir <repo>/.sessions \
+   --agent-dir /workspace/.pi [--tools read,grep,find,ls | --tools +codemode]
 ```
 
-（示例中的 `sha256` 是占位值，真实接入时必须填实际校验值。）
+| Pi 记录 | 我们发出的事件 |
+| --- | --- |
+| `message_update` + `assistantMessageEvent.type=="text_delta"` | `assistant_delta` |
+| `text_end` / `message_end`（assistant） | `assistant_message`（权威文本，替换流式内容） |
+| `toolcall_end` / `tool_execution_start` | `tool_call`（按 `toolCallId` 合并） |
+| `tool_execution_update` / `bash_execution_update` | `tool_result` state=running |
+| `tool_execution_end` | `tool_result` state=ok/error |
+| `agent_end` | 忽略（一次底层运行结束，可能还有重试/压缩） |
+| `agent_settled` | `turn_end` + `status: idle` —— **这才是"不会自己继续"** |
+| `queue_update` | `queue` |
+| `extension_ui_request` | `ui_request`，由 App 弹窗后回 `POST /api/sessions/{id}/ui` |
+| `auto_retry_*` / `compaction_*` | `retry` / `compaction` |
 
-## 4. 接入一个新 agent
+实现细节：
 
-1. 确认目标机条件：`arch: arm64`、rootfs 版本匹配、内存预算（约 4 GiB available，见 [isolation.md](isolation.md) 第 1 节）。
-2. 写好 manifest，放到 `agents.d/<id>.yaml`，或用仓库内 `sandbox/overlay/agents.d/` 随 rootfs 打包。
-3. 准备二进制：单文件、静态链接优先。把文件通过用户授权导入流程复制到 `/workspace/inbox/`。
-4. 由控制面按 `install` 字段校验 `sha256` 并复制到 `target`。
-5. 启动后确认：
-   - `healthcheck` 通过；
-   - 若 `terminal.mode: tmux`，在 xterm.js 里实际看到 TUI 正常渲染；
-   - supervisor 日志里"自我更新导致的重启"没有被记成崩溃。
-6. 把实测记录补进 `docs/`，注明机型和采集方式。
+- stdout 只当协议，stderr 转成 `log` 事件并保留尾部 64 KiB 用于报错。
+- 严格按 LF 切行（`bufio.Reader.ReadBytes('\n')`），不用会按 U+2028/2029 切行的读取器；
+  测试覆盖了分隔符原样保留。
+- 读循环在启动时就挂上，**先监听再发 prompt**，避免漏掉瞬间完成的运行。
+- `prompt` 的 `data.disposition` 只表示"已接受/已排队/已处理"，不代表跑完；
+  状态由 `agent_settled` 驱动。
+- 插话/追加走 `steer` / `follow_up`（会话忙时默认 steer），队列清空走 `clear_queue`，
+  中断走 `abort`，不自己实现队列。
+- 模型：`set_model`（`provider/id`）、`set_thinking_level`、`get_available_models`。
+- 会话：`switch_session` / `fork` / `get_tree` / `compact` / `get_session_stats` 已由协议提供，
+  控制面 v1 只接入了 `get_state` 与模型切换，其余 TODO。
 
-不需要改代码就能接新 agent。如果发现必须改代码，说明 manifest 字段不够用——应该扩字段，而不是加 `if id == "xxx"` 分支。
+## Pi 版本与自更新
 
-## 5. Pi
+- rootfs 构建时用官方安装器 `curl -fsSL https://pi.dev/install.sh | sh`（失败回退到
+  `npm install -g --ignore-scripts @earendil-works/pi-coding-agent@<PIN>`），
+  随后 `pi --version` 作为构建冒烟测试；版本写入 `/opt/pigo/etc/pi-version`。
+- Node 用固定版本 tarball（`/opt/node22`），不走发行版的旧 Node。
+- `PI_SELF_UPDATE_COMMAND` 固定为
+  `npm install -g @earendil-works/pi-coding-agent@<rootfs 里的版本>`，控制面与
+  `profile.d/pigo.sh` 都会导出，避免沙箱里 Pi 自更新漂移。
+- Termux（bionic + Termux Node）与 rootfs（glibc）可能有差异；真机首启应再跑一次
+  `pi --version`，失败时退到官方 standalone 二进制
+  （`scripts/build-binaries.sh --platform linux-arm64`，本仓库未包含该脚本）。
+  TODO：首启版本探测与 standalone 回退尚未实现。
 
-TODO：尚未接入 Pi。接入时需要补充的是：
+## Amp runner
 
-- Pi 的 linux-arm64 分发形式与体积（与 Amp 的 149 MiB 单文件对比，评估 `/workspace` 与内存预算）；
-- Pi 是否自带 TUI 及其终端探测序列是否与 Amp 同集合（决定 `terminal.mode` 与 tmux 配置）；
-- Pi 是否有自我更新行为（决定 `supervise.self_update` 与 `grace_seconds`）；
-- Pi 的凭据/配置放置位置（是否必须落在 `/workspace` 以保证重建后仍可用）。
+`amp` 用 headless 适配器（`-x {prompt}`，`stream_format: text`），unit 的
+`policy` 是 `always`：手机要随时接远程任务，空闲回收不能停它。
+amp 自更新会退出进程，`restart: always` 负责接住。
 
-在上述实测完成前，不要为 Pi 写任何专用代码路径。
+## 加一个新 agent
+
+1. 在 rootfs 里装好它的二进制（构建脚本或 first-boot 脚本）。
+2. 新建 `agents.d/<name>/manifest.json`，填 `bin` 与 `chat`。
+3. 如果它有非交互/JSON 模式：`adapter: "headless"`，把 prompt 放进 `chat.args`（`{prompt}` 占位）。
+   如果它有 RPC 类协议：写一个新的 adapter 实现（参考 `rpc.go`），不要硬塞进 headless。
+4. 只有 TUI：`adapter: "pty"`，chat 页退化为"内嵌终端 + 输入转发"。
+5. `curl -s localhost:8787/api/agents` 看探测结果，`/api/agents/<name>/auth` 跑就绪检查。

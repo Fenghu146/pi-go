@@ -59,8 +59,21 @@ rootfs 不是 Gradle 工程，走 zstd 打包，命令与环境要求见 [script
 | `.ps1` 报 `Unexpected token` / `Missing property name after reference operator` / 中文乱码 | Windows PowerShell 5.1 把无 BOM 的 UTF-8 当 ANSI(GBK) 读 | **所有 `.ps1` 一律存 UTF-8 with BOM**；用 `powershell -NoProfile -ExecutionPolicy Bypass -File <脚本>` 复现。已在 [AGENTS.md](../AGENTS.md) 定为约定 |
 | `Minimum supported Gradle version is X` | AGP 要求更高的 Gradle | 升 Gradle（改 `gradle-wrapper.properties` 的 `distributionUrl`，或用一次 `gradle wrapper --gradle-version <X>`），**不要降 AGP** |
 | `compileSdk 36 requires AGP 8.9+`（或类似提示） | AGP 太旧 | 升 AGP，不要降 compileSdk |
-| GitHub Actions job 秒失败，注解是 `recent account payments have failed or your spending limit needs to be increased` | 账号账单/支出限额，不是 YAML 问题 | 账号侧处理；期间用 `scripts/build-apk.ps1` 与 `scripts/build-rootfs.md` 本地跑 |
+| `Execution failed for task ':app:parseDebugLocalResources'`，错误链终点指向 `platforms\android-36\android.jar` | SDK 平台包不完整：`android.jar` 文件本身不存在（只剩 `data/`、`skins/`、`templates/`） | 删掉 `platforms\android-36` 整目录，再 `sdkmanager --install "platforms;android-36"`。注意 sdkmanager 只看 `source.properties`，不删目录它会认为"已安装"并直接跳过 |
+| `go: ... dial tcp ... proxy.golang.org: connectex: ... 由于连接方在一段时间后没有正确答复...` | 国内直连 Go 模块代理失败 | 设 `GOPROXY=https://goproxy.cn,direct`（本机已验证可用） |
+| 控制面 `go vet`/`go test` 报 `unknown field Setpgid in struct literal of type syscall.SysProcAttr`；或 pathguard 断言 `Clean("/workspace")` 得到 `\workspace` | 控制面是 **Linux-only**：用了 `Setpgid` 等 Unix syscall，路径语义也是 POSIX | 不要在 Windows 上跑控制面单测。本地只做交叉编译（见下），单测交给 CI 的 ubuntu runner |
+| GitHub Actions job 秒失败，注解是 `recent account payments have failed or your spending limit needs to be increased` | 账号账单/支出限额，不是 YAML 问题（public 仓库应已免除） | 账号侧处理；期间用 `scripts/build-apk.ps1` 与 `scripts/build-rootfs.md` 本地跑 |
 
-## 4. 与 CI 的关系
+## 4. 本地能做与不能做的验证
 
-`.github/workflows/apk.yml` 与 `rootfs.yml` 目前是空壳（checkout + echo）。CI 恢复后，workflow 只负责 checkout、设置 JDK、调用命令，构建逻辑以本文档与 `scripts/` 为准，不要在两处各写一套。
+| 目标 | Windows 本机 | 说明 |
+| --- | --- | --- |
+| APK | ✅ `.\gradlew.bat assembleDebug` | 已实测出包，见 2.2 |
+| 控制面编译 | ✅ 交叉编译 | `CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags='-s -w' -o pigo-control-arm64 ./cmd/pigo-control` |
+| 控制面单测 | ❌ | Linux-only syscall 与 POSIX 路径断言，Windows 上必然失败，不是代码问题 |
+| rootfs 构建 | ❌ | 需 linux/arm64 环境（见 [scripts/build-rootfs.md](../scripts/build-rootfs.md)） |
+| 真机验证 | ⏸ | 需要 `adb devices` 有设备；当前未连接 |
+
+## 5. 与 CI 的关系
+
+`.github/workflows/apk.yml` 与 `rootfs.yml` 是真构建：前者 JDK 17 + Android SDK 36 + `testDebugUnitTest` + `assembleDebug`，后者 `ubuntu-24.04-arm` + mmdebstrap。workflow 只负责 checkout、设置环境、调用构建，具体命令以本文档与 `scripts/` 为准，不要在两处各写一套。

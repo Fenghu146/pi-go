@@ -1,26 +1,83 @@
 name: rootfs
 
-# 空壳：只做 checkout 与打印，不执行真实构建。
-# 真实流程会读取 sandbox/overlay/，与基础 rootfs 组合成可分发的 rootfs 产物。
-
 on:
-  workflow_dispatch:
   push:
+    branches: [main]
     paths:
       - "sandbox/**"
+      - "api/**"
       - ".github/workflows/rootfs.yml"
+  pull_request:
+    paths:
+      - "sandbox/**"
+      - "api/**"
+      - ".github/workflows/rootfs.yml"
+  workflow_dispatch:
 
 jobs:
-  placeholder:
-    runs-on: ubuntu-latest
+  build-rootfs:
+    # Native arm64 runner: mmdebstrap needs no qemu binfmt emulation here.
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Placeholder
+      - name: Install build dependencies
         run: |
-          echo "rootfs build is not implemented yet"
-          echo "input:  sandbox/overlay/ (base, tools, supervisor, agents)"
-          echo "output: a distribution-ready rootfs artifact"
-          echo "note:   systemd is not used; supervisor is s6 or tini + supervisor"
-          echo "steps:  scripts/build-rootfs.md (single source of truth for the commands)"
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mmdebstrap zstd python3 jq
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache-dependency-path: api/go.sum
+
+      - name: Build control plane (static, arm64)
+        working-directory: api
+        run: |
+          go vet ./...
+          go test ./...
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 \
+            go build -trimpath -ldflags='-s -w' -o pigo-control-arm64 ./cmd/pigo-control
+          file pigo-control-arm64
+
+      - name: Build rootfs layers
+        run: sudo ./sandbox/build-rootfs.sh --out dist/rootfs
+
+      - name: Verify layer checksums and contents
+        run: |
+          set -euo pipefail
+          cd dist/rootfs
+          python3 - <<'PY'
+          import hashlib, json, os
+          m = json.load(open("manifest.json"))
+          for layer in ("core", "extra"):
+              path = m[layer]["file"]
+              data = open(path, "rb").read()
+              got = hashlib.sha256(data).hexdigest()
+              assert got == m[layer]["sha256"], f"{path}: sha256 mismatch"
+              assert len(data) == m[layer]["bytes"], f"{path}: size mismatch"
+              print(f"{path}: {len(data)} bytes ok")
+          print("pi_version:", m["pi_version"], "node:", m["node_version"])
+          PY
+
+      - name: Inspect core layer
+        run: |
+          cd dist/rootfs
+          zstd -dc pigo-rootfs-core-*-arm64.tar.zst | tar -tv | head -40
+          # The core layer must carry sshd, tmux, tini, proot and the control plane.
+          zstd -dc pigo-rootfs-core-*-arm64.tar.zst | tar -tf - > /tmp/core.list
+          for f in usr/sbin/sshd usr/bin/tmux usr/bin/tini usr/bin/proot \
+                   opt/pigo/bin/pigo-control opt/pigo/bin/entrypoint.sh \
+                   opt/pigo/etc/sshd_config; do
+            grep -qx "$f" /tmp/core.list || { echo "missing $f"; exit 1; }
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pigo-rootfs-${{ github.sha }}
+          path: |
+            dist/rootfs/pigo-rootfs-core-*.tar.zst
+            dist/rootfs/pigo-rootfs-extra-*.tar.zst
+            dist/rootfs/manifest.json
+          retention-days: 14

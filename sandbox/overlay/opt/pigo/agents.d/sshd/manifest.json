@@ -1,0 +1,10 @@
+{
+  "bin": "/usr/sbin/sshd",
+  "args": ["-D", "-e", "-p", "2222", "-f", "/opt/pigo/etc/sshd_config"],
+  "workdir": "/",
+  "autostart": true,
+  "restart": "always",
+  "policy": "always",
+  "health": { "type": "tcp", "target": "127.0.0.1:2222", "timeout_sec": 3 },
+  "description": "sshd bound to loopback:2222. Reached from a PC through `adb forward`; never exposed on the LAN."
+}

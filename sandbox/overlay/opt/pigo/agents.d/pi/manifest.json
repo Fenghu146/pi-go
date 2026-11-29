@@ -1,0 +1,15 @@
+{
+  "bin": "/usr/local/bin/pi",
+  "args": [],
+  "workdir": "/workspace",
+  "autostart": false,
+  "restart": "never",
+  "policy": "on-demand",
+  "description": "Pi coding agent. Chat sessions spawn their own long-lived `pi --mode rpc` child per project; this unit only declares the agent for the picker.",
+  "chat": {
+    "bin": "/usr/local/bin/pi",
+    "adapter": "rpc",
+    "args": [],
+    "stream_format": "jsonl"
+  }
+}

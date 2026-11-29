@@ -1,58 +1,70 @@
 # pi-go
 
-在 Android 手机上跑一套可重建的 Linux 用户态（PRoot），把 CLI agent 装进去，让手机成为一台随时能推倒重建的计算节点。由一个 Go 控制面（`api/`）驱动 Android 前端（`app/`），沙箱本体是一份打包好的 rootfs。
+**PRoot 不是安全沙箱。** Pi-go 把一个普通 Android 手机变成长期开着的 Linux 终端，用来跑 Amp CLI runner 和 Pi coding agent。它靠 PRoot 做路径重映射（fake root），**不提供内核级隔离**：SELinux 仍按 App 的真实身份判定，网络也没有单独命名空间。它能挡住"误碰宿主文件"，挡不住"恶意代码"。
 
----
+pi-go 的隔离边界只有两条，不多不少：
 
-## PRoot 不是安全沙箱
+- **文件系统级**：沙箱只能看到被显式 bind 的少数路径——App 私有目录、只读的 `/system` 与 `/apex`、7 个字符设备（`null` `zero` `random` `urandom` `tty` `ptmx` `pts`）以及 `/workspace`。不 bind `/dev` 整体，不 bind `/sdcard` `/storage` `/data`。沙箱内部的 `bash` 一旦被授予，就能在**这个沙箱可见的范围内**做任何事；真正的边界是"沙箱里没有的东西"。
+- **可重建**：rootfs 是不可变产物（两层 tar.zst + manifest 里的 sha256），`/workspace` 之外的一切都能丢弃重建。出问题不需要"修复沙箱"，直接重建。
 
-这一节是项目前提，不是免责声明。请先读完再读其它文档。
+权限档（readonly / workspace / full）只是缩小工具面，不是强制边界。
 
-pi-go 的隔离边界是**文件系统级隔离 + 可重建**，仅此而已：
+目标机 vivo V2453A（Android 16 / SDK 36 / arm64）没有 `/dev/kvm`，AVF 也是 `stopped`，所以 v1 只有 PRoot 后端；`chroot`（需 su）与 VM 后端只留接口，未实现。详细威胁模型与 bind 白名单见 [docs/isolation.md](docs/isolation.md)。
 
-- **文件系统级**：沙箱进程只能看到被显式 bind 进来的少数路径；沙箱内唯一可写区是 `/workspace`；外部文件必须经用户授权后流式复制进 `/workspace/inbox/`。不 bind `/sdcard`、`/storage`、`/data`，不 bind 整个 `/dev`。
-- **可重建**：rootfs 是不可变产物，`/workspace` 之外的一切都能从 manifest 重新生成并整体丢弃。出了问题不需要"修复沙箱"，直接重建。这条是安全模型能成立的前提，不是运维便利。
+## 形态
 
-PRoot 本身**不提供**安全隔离：
+- 主界面：**会话列表 → 聊天页**（每个会话 = 一个独立工作目录 + 独立 git 仓库）。
+- 第二入口：终端页（tmux + xterm.js，WebView）。
+- 另有日志页、设置页（含首次向导占位）。
+- 聊天传输不写死在 UI 里：控制面有 `AgentAdapter` 三份实现（`PiRPCAdapter` 首选、`HeadlessAdapter`、`PtyAdapter` 兜底），App 只消费归一化事件流。Pi 走 `pi --mode rpc` 长命子进程（JSONL）。
+- 插件只做三件事：来源安装（`npm:` / `git:` / `https://`）、更新、启用/停用。没有自建插件市场，也没有插件运行时。
 
-- 沙箱里的 `root` 是假的。`id` 显示 `uid=0`，但进程仍在 Android 应用的真实附加组里（实测 `1079/3003/9997/20431/50431`），SELinux 按应用真实身份裁决，`cat /proc/sys/kernel/osrelease` 直接 Permission denied。
-- 因此任何依赖真 capability、`/proc/sys`、`/sys`、sysctl 的功能都不在设计范围内，不要试图"想办法绕过去"。
-- 不要把它当成 VM、容器或多租户边界来用。需要更强隔离的目标机器目前不具备条件（见下文 v1 后端决策）。
+## 组成
 
-完整实测数据与推导出的设计约束见 [docs/isolation.md](docs/isolation.md)。
-
----
-
-## 状态
-
-v1 只实现 **PRoot 后端**。仓库当前处于地基阶段：目录、文档约定与 CI 空壳已就位，业务代码与 rootfs 构建流程尚未落地。
-
-| 部分 | 形态 | 状态 |
+| 部分 | 位置 | 状态 |
 | --- | --- | --- |
-| `app/` | Android 前端（Kotlin，终端用 tmux + xterm.js WebView） | 占位，待导入 |
-| `api/` | Go 控制面（沙箱生命周期、`agents.d` 解析、文件导入） | 占位 |
-| `sandbox/overlay/` | 打进 rootfs 的层内容（supervisor、agent 安装脚本） | 占位 |
-| `docs/` | 安装、agent 接入、隔离约束、工具链 | 已写 |
+| Android 薄壳 | `app/` | 骨架：可编译 |
+| Go 控制面（静态单二进制） | `api/` | 状态、服务控制、日志、exec、tmux 终端、会话、Pi RPC、插件开关 |
+| rootfs 构建（Ubuntu 24.04 arm64，两层） | `sandbox/` | 脚本完成；arm64 chroot 构建跑通；制品见 [docs/rootfs-layers.md](docs/rootfs-layers.md) |
+| 文档 | `docs/` | isolation / build / install / agents / toolchain / rootfs-layers |
+| CI | `.github/workflows/` | rootfs（`ubuntu-24.04-arm`）+ debug APK（JDK 17） |
 
 ## 目录
 
 ```
-app/                Android 工程（前端）
-api/                Go module（控制面）
-sandbox/overlay/    rootfs 里要放的文件，按层组织
-scripts/            本地构建脚本（CI 账单恢复前的替代路径）
+app/                Android 前端
+api/                Go 控制面
+sandbox/            rootfs 构建脚本与 overlay
+sandbox/overlay/    打进 rootfs 的文件（直接映射到 rootfs 根）
+scripts/            构建入口与本地脚本
 docs/               设计文档
-.github/workflows/  CI 空壳
+.github/workflows/  CI
 ```
 
 ## 文档
 
-- [docs/isolation.md](docs/isolation.md) — 目标机实测数据与由此推出的隔离设计约束。**改代码前必读。**
-- [docs/build.md](docs/build.md) — 版本矩阵、构建命令与常见失败对照。
-- [docs/agents.md](docs/agents.md) — `agents.d` manifest 字段说明与接入新 agent 的步骤。
-- [docs/install.md](docs/install.md) — 真机安装步骤。
-- [docs/toolchain.md](docs/toolchain.md) — 本机工具链实测版本与缺口。
+- [docs/isolation.md](docs/isolation.md) — 目标机实测数据与隔离设计约束。**改代码前必读。**
+- [docs/build.md](docs/build.md) — 版本矩阵、构建命令、常见失败对照。
+- [docs/rootfs-layers.md](docs/rootfs-layers.md) — rootfs 两层结构与体积/顺序契约。
+- [docs/install.md](docs/install.md) — 真机安装与 rootfs 下载。
+- [docs/agents.md](docs/agents.md) — `agents.d` manifest 与三份聊天适配器。
+- [docs/toolchain.md](docs/toolchain.md) — 本机工具链实测版本。
 - [AGENTS.md](AGENTS.md) — 给后续 agent 的工程约定。
+
+## 开发命令
+
+```bash
+# 控制面：测试 + 本地运行
+cd api && go test ./... && go build ./...
+
+# rootfs（需要 root；x86_64 上需 qemu-user-static 的 arm64 binfmt）
+sudo sandbox/build-rootfs.sh --out dist/rootfs
+
+# APK（Gradle 8.14.3 wrapper，JDK 17+，compileSdk 36）
+./gradlew assembleDebug
+```
+
+rootfs 产物不进 APK：首启下载 `core` + `extra` 两层的 tar.zst 并校验 sha256（`manifest.json` 里带 `pi_version` / `node_version` / 两份 sha256）。
 
 ## 许可
 
