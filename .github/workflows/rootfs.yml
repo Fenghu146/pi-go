@@ -1,0 +1,25 @@
+name: rootfs
+
+# 空壳：只做 checkout 与打印，不执行真实构建。
+# 真实流程会读取 sandbox/overlay/，与基础 rootfs 组合成可分发的 rootfs 产物。
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "sandbox/**"
+      - ".github/workflows/rootfs.yml"
+
+jobs:
+  placeholder:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Placeholder
+        run: |
+          echo "rootfs build is not implemented yet"
+          echo "input:  sandbox/overlay/ (base, tools, supervisor, agents)"
+          echo "output: a distribution-ready rootfs artifact"
+          echo "note:   systemd is not used; supervisor is s6 or tini + supervisor"

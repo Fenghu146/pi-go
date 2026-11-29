@@ -1,0 +1,27 @@
+name: apk
+
+# 空壳：只做 checkout 与打印，不执行真实构建。
+# 真实流程会用 JDK 17 + Android SDK 36 + Gradle wrapper 构建 app/ 并产出 APK。
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "app/**"
+      - "gradle/**"
+      - "settings.gradle.kts"
+      - "build.gradle.kts"
+      - ".github/workflows/apk.yml"
+
+jobs:
+  placeholder:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Placeholder
+        run: |
+          echo "apk build is not implemented yet"
+          echo "target: arm64-v8a, compileSdk 36, minSdk TBD"
+          echo "terminal: tmux + xterm.js (WebView), no custom pty layer"

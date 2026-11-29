@@ -1,0 +1,95 @@
+# ---- Android / Gradle ----
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+*.jar
+# Gradle wrapper 的 jar 必须随仓库提交，否则新克隆无法构建
+!gradle/wrapper/gradle-wrapper.jar
+*.hprof
+local.properties
+.gradle/
+build/
+captures/
+.externalNativeBuild/
+.cxx/
+*.iml
+.kotlin/
+R.txt
+*.aidl.txt
+lint-results*.html
+lint-results*.xml
+output-metadata.json
+
+# ---- Android Studio / IDE ----
+.idea/
+*.iws
+*.ipr
+*.swp
+.DS_Store
+Thumbs.db
+
+# ---- Go ----
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+vendor/
+go.work
+go.work.sum
+__debug_bin*
+
+# ---- rootfs / 沙箱产物 ----
+# 打包产物不进仓库，只提交 sandbox/overlay/ 下的源文件
+/rootfs/
+/dist/
+/out/
+*.rootfs
+*.rootfs.tar
+*.rootfs.tar.gz
+*.rootfs.tar.zst
+*.tar.gz
+*.tar.zst
+*.tar.xz
+
+# ---- 模型文件 / 大二进制 ----
+*.gguf
+*.ggml
+*.bin
+*.safetensors
+*.onnx
+*.pt
+*.pth
+*.ckpt
+*.tflite
+/models/
+/weights/
+
+# ---- 密钥与凭据 ----
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pem
+*.key
+keystore.properties
+secrets.properties
+.env
+.env.*
+!.env.example
+google-services.json
+service-account*.json
+*.token
+
+# ---- 本地临时文件 ----
+.amp/
+/tmp/
+*.log
+*.tmp
+*.bak
+*.orig
+*.rej
