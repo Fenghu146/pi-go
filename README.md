@@ -48,8 +48,9 @@ docs/               设计文档
 ## 文档
 
 - [docs/isolation.md](docs/isolation.md) — 目标机实测数据与由此推出的隔离设计约束。**改代码前必读。**
+- [docs/build.md](docs/build.md) — 版本矩阵、构建命令与常见失败对照。
 - [docs/agents.md](docs/agents.md) — `agents.d` manifest 字段说明与接入新 agent 的步骤。
-- [docs/install.md](docs/install.md) — 真机安装步骤草稿。
+- [docs/install.md](docs/install.md) — 真机安装步骤。
 - [docs/toolchain.md](docs/toolchain.md) — 本机工具链实测版本与缺口。
 - [AGENTS.md](AGENTS.md) — 给后续 agent 的工程约定。
 

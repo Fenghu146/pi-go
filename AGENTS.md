@@ -70,6 +70,9 @@
 - 新增 agent 走 `agents.d` manifest，不要为单个 agent 写特例分支。字段与接入步骤见 [docs/agents.md](docs/agents.md)。
 - 构建产物、rootfs 镜像、模型文件、签名密钥不提交（见 `.gitignore`）。
 - 文档里的实测数据必须标注来源机器与采集方式；无法复测的结论标为假设。
+- **所有 `.ps1` 一律保存为 UTF-8 with BOM。** Windows PowerShell 5.1 会把无 BOM 的 UTF-8 当 ANSI(GBK) 读，中文会切断字符串并造成语法错误（已踩过）。
+- **版本矩阵以 [docs/build.md](docs/build.md) 为准**（Gradle 8.14.3 + AGP 8.11.x + JDK 17 + compileSdk 36，不用 NDK）。AGP 提示需要更高 Gradle 时**升 Gradle**，不要为了迁就 Gradle 降 AGP——降 AGP 不认 compileSdk 36。
+- `gradle/wrapper/gradle-wrapper.jar` 与 `gradle-wrapper.properties` 以骨架提交的为准，不要自行生成或覆盖。
 
 ## 4. 验证
 
