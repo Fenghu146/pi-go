@@ -52,7 +52,7 @@ cd "$WORK/talloc"
 # talloc uses waf behind ./configure; python3 must be present on the runner.
 CC="$CC" AR="$AR" RANLIB="$RANLIB" \
   ./configure --host=aarch64-linux-android --prefix="$PREFIX" \
-    --disable-shared --enable-static --disable-python --disable-rpath \
+    --disable-python --disable-rpath \
     --without-gettext --cross-compile --cross-execute='sh -c "exit 1"' \
     2>&1 | tail -40
 make -j"$(nproc)" 2>&1 | tail -20
