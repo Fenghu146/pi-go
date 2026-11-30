@@ -1,0 +1,26 @@
+name: gates
+
+# Static checks that must always run, decoupled from app/gradle changes: a gate
+# that only fires when someone edits app/ cannot prove itself.
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  exec-bits:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Executable bits in the index
+        run: |
+          # A 100644 gradlew or script shows up as exit 126 or "command not
+          # found" and has cost this repo two debugging rounds already.
+          fail=0
+          for f in $(git ls-files '*.sh' gradlew); do
+            m=$(git ls-files -s "$f" | awk '{print $1}')
+            if [ "$m" != "100755" ]; then
+              echo "::error file=$f::mode=$m, expected 100755"
+              fail=1
+            fi
+          done
+          exit $fail

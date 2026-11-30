@@ -70,11 +70,23 @@ tar -xzf "$WORK/talloc.tar.gz" -C "$WORK/talloc" --strip-components=1
 log "configuring talloc (this is where a host-toolchain problem usually shows up)"
 cd "$WORK/talloc"
 # talloc uses waf behind ./configure; python3 must be present on the runner.
+# waf cannot run target binaries, and AC_RUN_IFELSE-style probes (the LFS
+# family among them) report "not found" purely because the check could not be
+# executed. Feed it known answers instead of failing every run test.
+# If a check is still missing, waf names it and this file gets one more line.
+CROSS_ANSWERS="$WORK/cross-answers.txt"
+cat > "$CROSS_ANSWERS" <<'ANSWERS'
+Checking getconf LFS_CFLAGS: fail
+Checking for large file support without additional flags: ok
+Checking for -D_FILE_OFFSET_BITS=64: fail
+Checking for -D_LARGE_FILES: fail
+ANSWERS
+
 CC="$CC" AR="$AR" RANLIB="$RANLIB" \
   run_logged "$CONF_LOG" \
   ./configure --host=aarch64-linux-android --prefix="$PREFIX" \
     --disable-python --disable-rpath \
-    --without-gettext --cross-compile --cross-execute='sh -c "exit 1"'
+    --without-gettext --cross-compile --cross-answers="$CROSS_ANSWERS"
 
 run_logged "$MAKE_LOG" make -j"$(nproc)"
 run_logged "$MAKE_LOG" make install
