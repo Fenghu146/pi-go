@@ -192,7 +192,18 @@ class MainActivity : Activity() {
             allowFileAccess = false
             allowContentAccess = false
         }
-        view.webViewClient = WebViewClient()
+        view.webViewClient = object : WebViewClient() {
+            override fun onReceivedError(
+                view: WebView?,
+                request: android.webkit.WebResourceRequest?,
+                error: android.webkit.WebResourceError?,
+            ) {
+                // The control plane lives inside the sandbox and is not running
+                // until slice 2. Without this the user has no way back to the
+                // wizard, because the settings entry is inside that web UI.
+                if (request?.isForMainFrame == true) runOnUiThread { showOffline() }
+            }
+        }
         view.addJavascriptInterface(HostBridge(), "PigoHost")
         web = view
         setContentView(view)
@@ -256,6 +267,32 @@ class MainActivity : Activity() {
             .setPositiveButton("继续") { _, _ -> showWizard() }
             .setNegativeButton("取消", null)
             .show()
+    }
+
+    private fun showOffline() {
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(28), dp(20), dp(20))
+            setBackgroundColor(Color.parseColor("#0f1115"))
+        }
+        root.addView(text("pi-go", 26f, "#e6e6e6"))
+        root.addView(text("控制面未运行", 16f, "#ff6b6b").apply { setPadding(0, dp(6), 0, dp(14)) })
+        root.addView(
+            text(
+                "沙箱启动器还没实现（切片 2）。当前 rootfs：${RootfsInstaller.installedVersion(this) ?: "未安装"}",
+                13f, "#8b93a1",
+            ).apply { setPadding(0, 0, 0, dp(16)) },
+        )
+        root.addView(Button(this).apply {
+            text = "重新导入 rootfs"
+            setOnClickListener { confirmReimport() }
+        })
+        root.addView(Button(this).apply {
+            text = "重试连接"
+            setOnClickListener { showShell() }
+        })
+        setContentView(root)
+        applySystemBarInsets(findViewById(android.R.id.content))
     }
 
     private fun text(value: String, size: Float, color: String): TextView = TextView(this).apply {
