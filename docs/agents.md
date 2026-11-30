@@ -38,6 +38,16 @@
   `blocked`，原因写进 `/api/status`（例如 1B Q4 模型按 1600 MiB 设）。
 - `requires_layers`: 例如 `["extra"]`，rootfs extra 层没解压完就不启动。
 
+## 排查沙箱起不来：先看 `runtime_probe`
+
+`/api/status` 会带一行 `runtime_probe: ok|EACCES|ENOENT|ENOTDIR|EPERM|<other>`，来自宿主侧 `RuntimeProbe`（`app/.../core/RuntimeProbe.kt`）在启动时对应用数据目录做的一次 exec 自检。
+
+- `ok`：本机允许执行应用目录内的二进制，proot 后端可用。
+- `EACCES` / `EPERM`：SELinux 域禁止执行 → proot 起不来，**不要**再往沙箱里找原因。参见 [`docs/decisions/targetsdk-28.md`](decisions/targetsdk-28.md)。
+- `ENOENT`：解释器或路径缺失（典型是 glibc 二进制，如 `zstd-jni`、Ubuntu 的 proot）。
+
+判定一律以 App 自己写下的值为准；`adb shell run-as` 落在 `runas_app` 域，结论会反向。
+
 ## 三份适配器
 
 UI 不绑定传输方式，只渲染归一化事件：

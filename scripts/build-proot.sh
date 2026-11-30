@@ -34,7 +34,23 @@ PREFIX="$WORK/sysroot"
 log() { printf '[build-proot] %s\n' "$*"; }
 
 [ -x "$CC" ] || { log "missing compiler: $CC"; exit 1; }
-mkdir -p "$OUT" "$PREFIX"
+mkdir -p "$OUT" "$PREFIX" build/logs
+CONF_LOG=build/logs/talloc-configure.log
+MAKE_LOG=build/logs/talloc-make.log
+PROOT_LOG=build/logs/proot-make.log
+
+# Never swallow build output: a truncated log turns one CI round into zero
+# information. Full logs are kept and uploaded as artifacts.
+run_logged() {
+  local log=$1; shift
+  if ! "$@" >"$log" 2>&1; then
+    echo "----- $log (tail 120) -----"
+    tail -n 120 "$log" || true
+    echo "----- end $log -----"
+    return 1
+  fi
+  tail -n 20 "$log" || true
+}
 
 # --- 1. talloc (static) ------------------------------------------------------
 # The samba git server refuses anonymous clones here (exit 128), and the
@@ -51,12 +67,13 @@ log "configuring talloc (this is where a host-toolchain problem usually shows up
 cd "$WORK/talloc"
 # talloc uses waf behind ./configure; python3 must be present on the runner.
 CC="$CC" AR="$AR" RANLIB="$RANLIB" \
+  run_logged "$CONF_LOG" \
   ./configure --host=aarch64-linux-android --prefix="$PREFIX" \
     --disable-python --disable-rpath \
-    --without-gettext --cross-compile --cross-execute='sh -c "exit 1"' \
-    2>&1 | tail -40
-make -j"$(nproc)" 2>&1 | tail -20
-make install 2>&1 | tail -10
+    --without-gettext --cross-compile --cross-execute='sh -c "exit 1"'
+
+run_logged "$MAKE_LOG" make -j"$(nproc)"
+run_logged "$MAKE_LOG" make install
 log "talloc static lib: $(ls -l "$PREFIX/lib/libtalloc.a" 2>/dev/null || echo MISSING)"
 
 # --- 2. proot ---------------------------------------------------------------
@@ -69,11 +86,12 @@ log "proot commit $PROOT_COMMIT"
 
 cd "$WORK/proot/src"
 # Link talloc statically; -static-libgcc keeps the only shared deps to bionic.
-make -j"$(nproc)" \
+run_logged "$PROOT_LOG" \
+  make -j"$(nproc)" \
   CC="$CC" LD="$CC" \
   CFLAGS="-O2 -I$PREFIX/include" \
   LDFLAGS="-L$PREFIX/lib -static-libgcc" \
-  LIBS="-ltalloc -ldl" 2>&1 | tail -40
+  LIBS="-ltalloc -ldl"
 
 BIN="$WORK/proot/src/proot"
 [ -f "$BIN" ] || { log "proot binary not produced"; exit 1; }

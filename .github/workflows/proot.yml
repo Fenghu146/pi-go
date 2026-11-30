@@ -55,10 +55,13 @@ jobs:
           cat dist/proot/proot.sha256
 
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: pigo-proot-${{ github.sha }}
           path: |
             dist/proot/proot
             dist/proot/proot.sha256
             dist/proot/proot.commit.txt
+            build/logs
           retention-days: 30
+          if-no-files-found: warn
