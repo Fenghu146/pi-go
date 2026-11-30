@@ -7,8 +7,9 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.text.method.ScrollingMovementMethod
-import android.view.Gravity
 import android.view.View
 import android.view.WindowInsets
 import android.webkit.WebView
@@ -20,18 +21,26 @@ import android.widget.TextView
 import dev.pigo.core.RootfsInstaller
 
 /**
- * Pi-go's Android side is a shell: it imports the rootfs, hosts the control
- * plane's own web UI in a WebView and (next slice) keeps the sandbox alive.
- * It does not implement chat, message rendering or the agent protocol.
+ * Pi-go's Android side is a shell: import the rootfs, host the control plane's
+ * web UI in a WebView, and (next slice) keep the sandbox alive. No chat,
+ * message rendering or agent protocol here.
  */
 class MainActivity : Activity() {
 
     private var web: WebView? = null
     private var status: TextView? = null
+    private val handler = Handler(Looper.getMainLooper())
+    private var polling = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (RootfsInstaller.isInstalled(this)) showShell() else showWizard()
+        val debugInbox = BuildConfig.DEBUG && intent?.getBooleanExtra(EXTRA_DEBUG_INBOX, false) == true
+        if (RootfsInstaller.isInstalled(this) && !debugInbox) {
+            showShell()
+        } else {
+            showWizard()
+            if (debugInbox) startImport(emptyList(), fromInbox = true)
+        }
     }
 
     /* ---------------- first-run wizard ---------------- */
@@ -43,14 +52,14 @@ class MainActivity : Activity() {
             setBackgroundColor(Color.parseColor("#0f1115"))
         }
         root.addView(text("pi-go", 26f, "#e6e6e6"))
-        root.addView(text("首次设置：导入 rootfs", 16f, "#8b93a1").apply { setPadding(0, dp(6), 0, dp(18)) })
+        root.addView(text("首次设置：导入 rootfs", 16f, "#8b93a1").apply { setPadding(0, dp(6), 0, dp(16)) })
         root.addView(
             text(
-                "选择 core 与 extra 两个包（可多选，也可连 manifest.json 一起选）。\n" +
-                    "应用不申请任何存储权限，文件由系统选择器提供。\n" +
-                    "校验通过才解压；任一项不符会显示期望值与实际值。",
+                "选择 core 与 extra（可多选，或改用 debug 的 inbox 入口）。\n" +
+                    "不申请存储权限，文件由系统选择器提供。\n" +
+                    "校验通过才解压；下面会显示每一步，失败也会留在这里。",
                 13f, "#8b93a1",
-            ).apply { setPadding(0, 0, 0, dp(16)) },
+            ).apply { setPadding(0, 0, 0, dp(14)) },
         )
 
         val pick = Button(this).apply {
@@ -59,19 +68,30 @@ class MainActivity : Activity() {
         }
         root.addView(pick)
 
+        if (BuildConfig.DEBUG) {
+            root.addView(
+                Button(this).apply {
+                    text = "从 inbox 导入（debug）"
+                    setOnClickListener { startImport(emptyList(), fromInbox = true) }
+                },
+            )
+        }
+
         val log = TextView(this).apply {
             setTextColor(Color.parseColor("#8b93a1"))
             textSize = 12f
-            setPadding(0, dp(16), 0, 0)
+            setPadding(0, dp(14), 0, 0)
             movementMethod = ScrollingMovementMethod()
-            text = "可用空间 ${RootfsInstaller.availableBytes(this@MainActivity) / (1 shl 20)} MiB（预检要求 1144 MiB）"
         }
         status = log
-        val scroller = ScrollView(this).apply { addView(log) }
-        root.addView(scroller, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+        root.addView(
+            ScrollView(this).apply { addView(log) },
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f),
+        )
 
         setContentView(root)
         applySystemBarInsets(findViewById(android.R.id.content))
+        refreshLog()
     }
 
     private fun pickFiles() {
@@ -91,43 +111,74 @@ class MainActivity : Activity() {
         val uris = ArrayList<Uri>()
         data?.clipData?.let { cd -> for (i in 0 until cd.itemCount) uris += cd.getItemAt(i).uri }
         data?.data?.let { uris += it }
-        if (uris.isEmpty()) {
-            log("没有拿到文件")
-            return
-        }
-        runInstall(uris)
-    }
-
-    private fun runInstall(uris: List<Uri>) {
-        log("开始导入 ${uris.size} 个文件…")
-        Thread {
-            try {
-                val started = System.currentTimeMillis()
-                val result = RootfsInstaller.install(this, uris) { line -> runOnUiThread { log(line) } }
-                val secs = (System.currentTimeMillis() - started) / 1000
-                runOnUiThread {
-                    log("完成，用时 ${secs}s，版 ${result.version}")
-                    log("rootfs 顶层： " + result.topLevel.joinToString(" "))
-                    log("可用空间 ${RootfsInstaller.availableBytes(this) / (1 shl 20)} MiB")
-                    showContinue()
-                }
-            } catch (e: Exception) {
-                runOnUiThread {
-                    log("失败：" + (e.message ?: e.toString()))
-                    log("停止在这一步，没有重试。")
-                }
+        if (uris.isEmpty()) return
+        // Without this the grant dies with the Activity instance.
+        for (uri in uris) {
+            runCatching {
+                contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-        }.start()
+        }
+        startImport(uris, fromInbox = false)
     }
 
-    private fun showContinue() {
-        val root = findViewById<View>(android.R.id.content) as LinearLayout
-        root.addView(
-            Button(this).apply {
+    private fun startImport(uris: List<Uri>, fromInbox: Boolean) {
+        RootfsInstaller.clearLog(this)
+        val intent = Intent(this, ImportService::class.java).apply {
+            putStringArrayListExtra(ImportService.EXTRA_URIS, ArrayList(uris.map { it.toString() }))
+            putExtra(ImportService.EXTRA_INBOX, fromInbox)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(intent) else startService(intent)
+        startPolling()
+    }
+
+    private fun startPolling() {
+        if (polling) return
+        polling = true
+        handler.post(pollRunnable)
+    }
+
+    private val pollRunnable = object : Runnable {
+        override fun run() {
+            val text = refreshLog()
+            val done = text.contains(ImportService.RESULT_OK) || text.contains(ImportService.RESULT_FAIL)
+            if (done) {
+                polling = false
+                onImportFinished(text)
+            } else {
+                handler.postDelayed(this, 800)
+            }
+        }
+    }
+
+    private fun onImportFinished(logText: String) {
+        val root = findViewById<View>(android.R.id.content) as? LinearLayout ?: return
+        if (logText.contains(ImportService.RESULT_OK)) {
+            root.addView(Button(this).apply {
                 text = "继续"
                 setOnClickListener { showShell() }
-            },
-        )
+            })
+        } else {
+            root.addView(Button(this).apply {
+                text = "重新导入"
+                setOnClickListener {
+                    startActivity(Intent(this@MainActivity, MainActivity::class.java))
+                    finish()
+                }
+            })
+        }
+    }
+
+    /** Reads files/import.log and shows it; returns the text. */
+    private fun refreshLog(): String {
+        val file = RootfsInstaller.logFile(this)
+        val text = if (file.exists()) file.readText() else ""
+        val body = if (text.isBlank()) {
+            "可用空间 ${RootfsInstaller.availableBytes(this) shr 20} MiB（预检要求 1144 MiB）"
+        } else {
+            text.trimEnd()
+        }
+        status?.text = body
+        return text
     }
 
     /* ---------------- main shell ---------------- */
@@ -174,20 +225,15 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        handler.removeCallbacks(pollRunnable)
         web?.destroy()
         super.onDestroy()
-    }
-
-    private fun log(line: String) {
-        val tv = status ?: return
-        tv.text = line + "\n" + tv.text
     }
 
     private fun text(value: String, size: Float, color: String): TextView = TextView(this).apply {
         text = value
         textSize = size
         setTextColor(Color.parseColor(color))
-        gravity = Gravity.START
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
@@ -195,5 +241,6 @@ class MainActivity : Activity() {
     companion object {
         const val EXTRA_TOKEN = "dev.pigo.CONTROL_TOKEN"
         private const val REQ_PICK = 1001
+        const val EXTRA_DEBUG_INBOX = "dev.pigo.DEBUG_INBOX"
     }
 }

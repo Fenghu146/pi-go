@@ -2,46 +2,60 @@ package dev.pigo.core
 
 import android.content.Context
 import android.net.Uri
+import android.os.Build
 import android.os.StatFs
 import android.provider.OpenableColumns
-import com.github.luben.zstd.ZstdInputStream
+import android.util.Log
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.InputStream
 import java.nio.file.Files
-import java.nio.file.LinkOption
 import java.nio.file.Path
+import java.nio.file.Paths
 import java.security.MessageDigest
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.zip.GZIPInputStream
 
 /**
  * Sideloaded rootfs install: verify, then unpack, one layer at a time.
  *
- * The user picks core and extra with the system file picker (SAF), so the app
- * needs no storage permission at all. Each layer is copied to a temp file while
- * its sha256 is computed, verified against the manifest (or the pinned
- * constants when no manifest was supplied), unpacked streamingly and only then
- * deleted — that keeps the disk peak at one archive plus its contents.
+ * Archives are gzip, decompressed with java.util.zip — no native library, so
+ * this works on bionic (see AGENTS.md: zstd-jni crashed the import here).
+ * Layers are identified by size and sha256, never by file name: SAF display
+ * names get rewritten ("(1)", cloud providers use virtual names).
  */
 object RootfsInstaller {
 
-    /** Space precheck. One archive + its unpacked layer must fit. */
+    private const val TAG = "PigoImport"
+
     const val PREFLIGHT_BYTES = 1_200_000_000L
+    const val VERSION = "0.1.1"
 
-    const val CORE_NAME = "pigo-rootfs-core-0.1.0-arm64.tar.zst"
-    const val EXTRA_NAME = "pigo-rootfs-extra-0.1.0-arm64.tar.zst"
-    const val MANIFEST_NAME = "pigo-rootfs-0.1.0-manifest.json"
-
-    private const val CORE_BYTES = 97_143_929L
-    private const val CORE_SHA = "786e2f7220d46fa3a984b47dc207904925fcdae44fc3311ee0fa1b0fa78982e7"
-    private const val EXTRA_BYTES = 106_486_545L
-    private const val EXTRA_SHA = "19b6f1a4a9188b609a44d4e2540951cf576317421081be475c845c6d687a414c"
+    private const val CORE_NAME = "pigo-rootfs-core-0.1.1-arm64.tar.gz"
+    private const val CORE_BYTES = 123_331_494L
+    private const val CORE_SHA = "a9be357f4374416000772daba69c1c40a320b3e0d6d2b89214772aa33c0a3ade"
+    private const val EXTRA_NAME = "pigo-rootfs-extra-0.1.1-arm64.tar.gz"
+    private const val EXTRA_BYTES = 155_831_887L
+    private const val EXTRA_SHA = "a37de752751303a68c97d9fe79bb0e6ecc7aad5e17c55cb2dd3acd900ace129d"
 
     class VerifyError(message: String) : IOException(message)
 
-    fun rootfsDir(ctx: Context): File = File(ctx.filesDir, "rootfs")
+    data class Result(val version: String, val topLevel: List<String>, val seconds: Long)
 
+    data class Expect(val layer: String, val name: String, val bytes: Long, val sha256: String)
+
+    private data class Candidate(val uri: Uri?, val file: File?, val name: String, val bytes: Long)
+
+    /* ---------------- paths / state ---------------- */
+
+    fun rootfsDir(ctx: Context): File = File(ctx.filesDir, "rootfs")
     fun workspaceDir(ctx: Context): File = File(ctx.filesDir, "workspace")
+    fun inboxDir(ctx: Context): File = File(ctx.filesDir, "inbox")
+    fun logFile(ctx: Context): File = File(ctx.filesDir, "import.log")
 
     fun installedVersion(ctx: Context): String? {
         val marker = File(rootfsDir(ctx), ".pigo-version")
@@ -52,26 +66,66 @@ object RootfsInstaller {
 
     fun availableBytes(ctx: Context): Long = StatFs(ctx.filesDir.absolutePath).availableBytes
 
-    data class Result(val version: String, val topLevel: List<String>)
+    fun topLevel(ctx: Context): List<String> =
+        (rootfsDir(ctx).listFiles() ?: emptyArray())
+            .filter { !it.name.startsWith(".") }
+            .sortedBy { it.name }
+            .map { it.name + if (it.isDirectory) "/" else "" }
 
-    /** Expected values for one layer, from the manifest when present. */
-    private data class Expect(val name: String, val bytes: Long, val sha256: String)
+    /** Appends one line to import.log (and logcat) with a timestamp. */
+    fun log(ctx: Context, line: String) {
+        Log.i(TAG, line)
+        val stamp = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+        runCatching { logFile(ctx).appendText("$stamp $line\n") }
+    }
 
-    private data class Picked(val uri: Uri, val name: String, val bytes: Long)
+    fun clearLog(ctx: Context) {
+        runCatching { logFile(ctx).writeText("") }
+    }
 
-    fun install(ctx: Context, uris: List<Uri>, log: (String) -> Unit): Result {
-        if (uris.isEmpty()) throw VerifyError("没有选择文件")
-        val picked = uris.map { describe(ctx, it) }
-        log("已选择 " + picked.joinToString("、") { it.name })
+    /* ---------------- install ---------------- */
 
-        val manifest = picked.firstOrNull { it.name.endsWith(".json") }
-        val expects = manifest?.let { readManifest(ctx, it) }
-            ?: listOf(Expect(CORE_NAME, CORE_BYTES, CORE_SHA), Expect(EXTRA_NAME, EXTRA_BYTES, EXTRA_SHA))
+    fun expectLayers(): List<Expect> = listOf(
+        Expect("core", CORE_NAME, CORE_BYTES, CORE_SHA),
+        Expect("extra", EXTRA_NAME, EXTRA_BYTES, EXTRA_SHA),
+    )
+
+    /** Reads layer expectations from a manifest when the user supplied one. */
+    fun expectsFromManifest(ctx: Context, uri: Uri): List<Expect> {
+        val text = ctx.contentResolver.openInputStream(uri)?.use { it.readBytes().toString(Charsets.UTF_8) }
+            ?: throw VerifyError("无法读取 manifest")
+        val json = org.json.JSONObject(text)
+        val names = json.optJSONArray("layers")?.let { arr -> (0 until arr.length()).map { arr.getString(it) } }
+            ?: listOf("core", "extra")
+        return names.map { key ->
+            val o = json.getJSONObject(key)
+            Expect(key, o.getString("file"), o.getLong("bytes"), o.getString("sha256"))
+        }
+    }
+
+    fun install(ctx: Context, uris: List<Uri>, log: (String) -> Unit = { log(ctx, it) }): Result =
+        installCandidates(ctx, uris.map { describe(ctx, it) }, log)
+
+    fun installFromInbox(ctx: Context, log: (String) -> Unit = { log(ctx, it) }): Result {
+        val dir = inboxDir(ctx)
+        val files = (dir.listFiles() ?: emptyArray()).filter { it.isFile }
+        if (files.isEmpty()) throw VerifyError("inbox 为空：${dir.absolutePath}")
+        return installCandidates(ctx, files.map { Candidate(null, it, it.name, it.length()) }, log)
+    }
+
+    private fun installCandidates(ctx: Context, all: List<Candidate>, log: (String) -> Unit): Result {
+        val started = System.currentTimeMillis()
+        clearLog(ctx)
+        if (all.isEmpty()) throw VerifyError("没有选择文件")
+        log("已选择 ${all.size} 个文件：" + all.joinToString("、") { "${it.name}(${it.bytes}B)" })
+
+        val manifestPick = all.firstOrNull { it.name.endsWith(".json") }
+        val expects = manifestPick?.uri?.let { expectsFromManifest(ctx, it) } ?: expectLayers()
 
         val available = availableBytes(ctx)
-        log("可用空间 ${available / (1 shl 20)} MiB（预检要求 ${PREFLIGHT_BYTES / (1 shl 20)} MiB）")
+        log("可用空间 ${available shr 20} MiB，预检要求 ${PREFLIGHT_BYTES shr 20} MiB")
         if (available < PREFLIGHT_BYTES) {
-            throw VerifyError("空间不足：需要至少 ${PREFLIGHT_BYTES / (1 shl 20)} MiB，当前 ${available / (1 shl 20)} MiB")
+            throw VerifyError("空间不足：需要 ${PREFLIGHT_BYTES shr 20} MiB，当前 ${available shr 20} MiB")
         }
 
         val root = rootfsDir(ctx)
@@ -79,87 +133,81 @@ object RootfsInstaller {
         if (!root.mkdirs()) throw IOException("无法创建 ${root.absolutePath}")
 
         for (expect in expects) {
-            val layer = match(picked, expect.name)
-            log("开始处理 ${expect.name}")
-            val archive = copyAndHash(ctx, layer, root, log)
+            val pick = all.firstOrNull { it.bytes == expect.bytes }
+                ?: throw VerifyError("没有找到 ${expect.layer} 层（期望 ${expect.bytes} 字节）。\n" +
+                    "expected ${expect.bytes}\ngot      " + all.joinToString(" / ") { "${it.name}=${it.bytes}" })
+            log("匹配到 ${expect.layer} 层：${pick.name}")
+            val archive = materialize(ctx, pick, log)
             try {
-                verify(archive, expect, layer.name)
-                log("校验通过 ${expect.name}")
+                verify(archive, expect, pick.name, log)
+                val t0 = System.currentTimeMillis()
                 unpack(archive, root, log)
-                log("解压完成 ${expect.name}")
+                log("${expect.layer} 解压耗时 ${(System.currentTimeMillis() - t0) / 1000}s")
             } finally {
                 archive.delete()
-                log("已删除临时包 ${expect.name}")
+                log("已删除临时包 ${pick.name}")
             }
         }
 
-        val version = "0.1.0"
-        File(root, ".pigo-version").writeText(version)
-        val top = (root.listFiles() ?: emptyArray())
-            .filter { !it.name.startsWith(".") }
-            .sortedBy { it.name }
-            .map { it.name + if (it.isDirectory) "/" else "" }
-        log("rootfs 顶层：" + top.joinToString(" "))
-        return Result(version, top)
+        File(root, ".pigo-version").writeText(VERSION)
+        val top = topLevel(ctx)
+        val secs = (System.currentTimeMillis() - started) / 1000
+        log("完成：版 $VERSION，用时 ${secs}s，顶层 " + top.joinToString(" "))
+        log("剩余空间 ${availableBytes(ctx) shr 20} MiB")
+        return Result(VERSION, top, secs)
     }
 
-    private fun describe(ctx: Context, uri: Uri): Picked {
-        var name = uri.lastPathSegment ?: "unknown"
+    private fun describe(ctx: Context, uri: Uri): Candidate {
+        var name = uri.lastPathSegment?.substringAfterLast('/') ?: "unknown"
         var size = -1L
-        ctx.contentResolver.query(uri, null, null, null, null)?.use { c ->
-            val nameIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-            val sizeIdx = c.getColumnIndex(OpenableColumns.SIZE)
-            if (c.moveToFirst()) {
-                if (nameIdx >= 0) c.getString(nameIdx)?.let { name = it }
-                if (sizeIdx >= 0 && !c.isNull(sizeIdx)) size = c.getLong(sizeIdx)
-            }
-        }
-        return Picked(uri, name, size)
-    }
-
-    private fun match(picked: List<Picked>, want: String): Picked =
-        picked.firstOrNull { it.name == want }
-            ?: picked.firstOrNull { it.name.contains(want.removeSuffix(".tar.zst")) }
-            ?: throw VerifyError("没有找到 $want")
-
-    private fun readManifest(ctx: Context, picked: Picked): List<Expect> {
-        val text = ctx.contentResolver.openInputStream(picked.uri)?.use { it.readBytes().toString(Charsets.UTF_8) }
-            ?: throw VerifyError("无法读取 manifest")
-        val json = org.json.JSONObject(text)
-        val out = ArrayList<Expect>()
-        for (key in json.optJSONArray("layers")?.let { arr -> (0 until arr.length()).map { arr.getString(it) } }
-            ?: listOf("core", "extra")) {
-            val o = json.getJSONObject(key)
-            out += Expect(o.getString("file"), o.getLong("bytes"), o.getString("sha256"))
-        }
-        return out
-    }
-
-    /** Streams the picked document to a temp file, hashing as it goes. */
-    private fun copyAndHash(ctx: Context, picked: Picked, root: File, log: (String) -> Unit): File {
-        val tmp = File(root.parentFile, ".incoming-" + picked.name.replace(Regex("[^A-Za-z0-9._-]"), "_"))
-        val digest = MessageDigest.getInstance("SHA-256")
-        var total = 0L
-        ctx.contentResolver.openInputStream(picked.uri)?.use { input ->
-            FileOutputStream(tmp).use { out ->
-                val buf = ByteArray(1 shl 20)
-                while (true) {
-                    val n = input.read(buf)
-                    if (n <= 0) break
-                    digest.update(buf, 0, n)
-                    out.write(buf, 0, n)
-                    total += n
+        runCatching {
+            ctx.contentResolver.query(uri, null, null, null, null)?.use { c ->
+                val ni = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                val si = c.getColumnIndex(OpenableColumns.SIZE)
+                if (c.moveToFirst()) {
+                    if (ni >= 0) c.getString(ni)?.let { name = it }
+                    if (si >= 0 && !c.isNull(si)) size = c.getLong(si)
                 }
             }
-        } ?: throw VerifyError("无法打开 ${picked.name}")
-        log("已复制 ${picked.name}：$total 字节")
-        tmp.setLastModified(System.currentTimeMillis())
+        }
+        if (size <= 0) {
+            // Some providers omit SIZE; read it the expensive way rather than guess.
+            size = runCatching { ctx.contentResolver.openInputStream(uri)?.use { countBytes(it) } ?: -1L }
+                .getOrDefault(-1L)
+        }
+        return Candidate(uri, null, name, size)
+    }
+
+    private fun countBytes(input: InputStream): Long {
+        var total = 0L
+        val buf = ByteArray(1 shl 20)
+        while (true) { val n = input.read(buf); if (n <= 0) break; total += n }
+        return total
+    }
+
+    /** Copies a picked document to a temp file under filesDir. */
+    private fun materialize(ctx: Context, pick: Candidate, log: (String) -> Unit): File {
+        if (pick.file != null) {
+            log("使用 inbox 文件 ${pick.name}")
+            return pick.file
+        }
+        val uri = pick.uri ?: throw VerifyError("没有可读来源：${pick.name}")
+        val tmp = File(ctx.filesDir, ".incoming-" + pick.name.replace(Regex("[^A-Za-z0-9._-]"), "_"))
+        var total = 0L
+        val input = ctx.contentResolver.openInputStream(uri)
+            ?: throw VerifyError("无法打开 ${pick.name}（授权可能已失效）")
+        input.use { i -> FileOutputStream(tmp).use { o ->
+            val buf = ByteArray(1 shl 20)
+            while (true) { val n = i.read(buf); if (n <= 0) break; o.write(buf, 0, n); total += n }
+        } }
+        log("已复制 ${pick.name}：$total 字节")
         return tmp
     }
 
-    private fun verify(archive: File, expect: Expect, pickedName: String) {
-        if (archive.length() != expect.bytes) {
-            throw VerifyError("${expect.name} 大小不符\nexpected ${expect.bytes}\ngot      ${archive.length()}")
+    private fun verify(archive: File, expect: Expect, picked: String, log: (String) -> Unit) {
+        val size = archive.length()
+        if (size != expect.bytes) {
+            throw VerifyError("$picked 大小不符\nexpected ${expect.bytes}\ngot      $size")
         }
         val digest = MessageDigest.getInstance("SHA-256")
         archive.inputStream().use { input ->
@@ -168,18 +216,17 @@ object RootfsInstaller {
         }
         val got = digest.digest().joinToString("") { "%02x".format(it) }
         if (!got.equals(expect.sha256, ignoreCase = true)) {
-            throw VerifyError("${pickedName} sha256 不符\nexpected ${expect.sha256}\ngot      $got")
+            throw VerifyError("$picked sha256 不符\nexpected ${expect.sha256}\ngot      $got")
         }
+        log("${expect.layer} 校验通过 $got")
     }
 
-    /** Streams zstd | tar into [root], rejecting absolute and ".." members. */
-    private fun unpack(archive: File, root: File, log: (String) -> Unit) {
+    /** Streams gzip | tar into [root], rejecting absolute and ".." members. */
+    internal fun unpack(archive: File, root: File, log: (String) -> Unit) {
         val base: Path = root.toPath().toAbsolutePath().normalize()
-        var files = 0
-        var dirs = 0
-        var links = 0
-        ZstdInputStream(archive.inputStream().buffered()).use { zstd ->
-            TarArchiveInputStream(zstd).use { tar ->
+        var files = 0; var dirs = 0; var links = 0
+        GZIPInputStream(archive.inputStream().buffered(), 1 shl 20).use { gz ->
+            TarArchiveInputStream(gz).use { tar ->
                 while (true) {
                     val entry = tar.nextEntry ?: break
                     val name = entry.name.trim().removePrefix("./")
@@ -187,15 +234,13 @@ object RootfsInstaller {
                     if (name.startsWith("/") || name.split('/').any { it == ".." }) {
                         throw VerifyError("拒绝不安全路径：$name")
                     }
-                    val target: Path = base.resolve(name).normalize()
+                    val target = base.resolve(name).normalize()
                     if (!target.startsWith(base)) throw VerifyError("拒绝越界路径：$name")
-
                     when {
                         entry.isSymbolicLink -> {
-                            val linkTarget = entry.linkName
                             Files.deleteIfExists(target)
                             target.parent?.let { Files.createDirectories(it) }
-                            Files.createSymbolicLink(target, java.nio.file.Paths.get(linkTarget))
+                            Files.createSymbolicLink(target, Paths.get(entry.linkName))
                             links++
                         }
                         entry.isDirectory -> { Files.createDirectories(target); dirs++ }
@@ -231,16 +276,16 @@ object RootfsInstaller {
             for ((bit, perm) in map) if (mode and bit != 0) perms += perm
             Files.setPosixFilePermissions(path, perms)
         } catch (_: Exception) {
-            // Best effort: a wrong mode is not worth failing the install over.
+            // Best effort: a lost mode bit is not worth failing the install.
         }
     }
 
-    fun topLevel(ctx: Context): List<String> =
-        (rootfsDir(ctx).listFiles() ?: emptyArray())
-            .filter { !it.name.startsWith(".") }
-            .sortedBy { it.name }
-            .map { it.name + if (it.isDirectory) "/" else "" }
-
     @Suppress("unused")
-    private fun existsNoFollow(p: Path): Boolean = Files.exists(p, LinkOption.NOFOLLOW_LINKS)
+    private fun isDebug(): Boolean = BuildConfigCompat.DEBUG
+}
+
+/** Keeps BuildConfig access in one place so unit tests can compile without it. */
+internal object BuildConfigCompat {
+    val DEBUG: Boolean
+        get() = runCatching { dev.pigo.BuildConfig.DEBUG }.getOrDefault(false)
 }
