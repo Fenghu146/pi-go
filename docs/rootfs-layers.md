@@ -1,6 +1,8 @@
 # rootfs 两层结构
 
 > **当前版本是 `rootfs-v0.1.1`，压缩格式改为 gzip。** `0.1.0`（zstd）的资产保持不动，但 **Android 不要再使用 zstd**：`zstd-jni` 的 native 库是 linux/glibc 的，真机上加载即 `UnsatisfiedLinkError`。下文 0.1.0 的数字仅作历史记录；0.1.1 的两层分别 123,331,494 B（core）与 155,831,887 B（extra），manifest 带 `"compression": "gzip"`。
+>
+> **真机实测（vivo V2453A，2026-11-30）**：两层解包后 `du -sm files/rootfs` = **863 MiB**；一层一清的峰值约 **1.0 GiB**；**安装器空间预检按 1.5 GiB**（1,500,000,000 B）。本文其它地方的 760 MiB / 0.97 GiB / 1.2 GiB 均为早期估算，已作废。
 
 rootfs 是可重建产物，分两层发布。两层都由 [sandbox/build-rootfs.sh](../sandbox/build-rootfs.sh) 从同一个 Ubuntu 24.04 arm64 底座构建，按 **dpkg 归属**切分：某个路径只有在 core 单独就能启动 sshd 与控制面时才留在 core。
 

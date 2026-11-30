@@ -32,7 +32,7 @@ object RootfsInstaller {
 
     private const val TAG = "PigoImport"
 
-    const val PREFLIGHT_BYTES = 1_200_000_000L
+    const val PREFLIGHT_BYTES = 1_500_000_000L
     const val VERSION = "0.1.1"
 
     private const val CORE_NAME = "pigo-rootfs-core-0.1.1-arm64.tar.gz"

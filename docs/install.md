@@ -95,6 +95,8 @@ https://github.com/Fenghu146/pi-go/releases/download/rootfs-v0.1.0/
 
 ### 5.3 实测体积与顺序
 
+> 真机实测（vivo V2453A，2026-11-30，rootfs 0.1.1 gzip）：两层解包后 `du -sm files/rootfs` = **863 MiB**；一层一清的峰值约 **1.0 GiB**；**空间预检 1.5 GiB**（1,500,000,000 B）。下表里的 760 MiB 与 1.2 GiB 是早期估算，已作废。
+
 | 项 | core | extra | 合计 |
 | --- | --- | --- | --- |
 | 下载（tar.zst） | 97 MB | 106 MB | 203 MB |

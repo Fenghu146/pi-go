@@ -173,7 +173,7 @@ class MainActivity : Activity() {
         val file = RootfsInstaller.logFile(this)
         val text = if (file.exists()) file.readText() else ""
         val body = if (text.isBlank()) {
-            "可用空间 ${RootfsInstaller.availableBytes(this) shr 20} MiB（预检要求 1144 MiB）"
+            "可用空间 ${RootfsInstaller.availableBytes(this) shr 20} MiB（预检要求 ${RootfsInstaller.PREFLIGHT_BYTES shr 20} MiB）"
         } else {
             text.trimEnd()
         }
