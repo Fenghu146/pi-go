@@ -82,7 +82,7 @@ Checking for -D_FILE_OFFSET_BITS=64: fail
 Checking for -D_LARGE_FILES: fail
 ANSWERS
 
-CC="$CC" AR="$AR" RANLIB="$RANLIB" \
+CC="$CC" AR="$AR" RANLIB="$RANLIB" CFLAGS="-D_FILE_OFFSET_BITS=64 -D_LARGEFILE_SOURCE" \
   run_logged "$CONF_LOG" \
   ./configure --host=aarch64-linux-android --prefix="$PREFIX" \
     --disable-python --disable-rpath \
