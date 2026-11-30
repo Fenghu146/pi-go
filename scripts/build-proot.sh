@@ -34,15 +34,19 @@ PREFIX="$WORK/sysroot"
 log() { printf '[build-proot] %s\n' "$*"; }
 
 [ -x "$CC" ] || { log "missing compiler: $CC"; exit 1; }
-mkdir -p "$OUT" "$PREFIX" build/logs
-CONF_LOG=build/logs/talloc-configure.log
-MAKE_LOG=build/logs/talloc-make.log
-PROOT_LOG=build/logs/proot-make.log
+mkdir -p "$OUT" "$PREFIX"
+# Absolute, because the build cd's into the talloc/proot trees.
+LOG_DIR="$(pwd)/build/logs"
+mkdir -p "$LOG_DIR"
+CONF_LOG="$LOG_DIR/talloc-configure.log"
+MAKE_LOG="$LOG_DIR/talloc-make.log"
+PROOT_LOG="$LOG_DIR/proot-make.log"
 
 # Never swallow build output: a truncated log turns one CI round into zero
 # information. Full logs are kept and uploaded as artifacts.
 run_logged() {
   local log=$1; shift
+  mkdir -p "$(dirname "$log")"
   if ! "$@" >"$log" 2>&1; then
     echo "----- $log (tail 120) -----"
     tail -n 120 "$log" || true
