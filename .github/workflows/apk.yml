@@ -38,6 +38,20 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
+      - name: Executable bits in the index
+        run: |
+          # Third time this bites: a 100644 gradlew or script surfaces as
+          # exit 126 or "command not found" and gets misdiagnosed.
+          fail=0
+          for f in $(git ls-files '*.sh' gradlew); do
+            mode=$(git ls-files -s "$f" | awk '{print $1}')
+            if [ "$mode" != "100755" ]; then
+              echo "::error file=$f::mode=$mode, expected 100755"
+              fail=1
+            fi
+          done
+          exit $fail
+
       - name: Unit tests (path contract)
         run: ./gradlew --no-daemon testDebugUnitTest
 
