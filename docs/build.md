@@ -74,6 +74,12 @@ rootfs 不是 Gradle 工程，走 zstd 打包，命令与环境要求见 [script
 | rootfs 构建 | ❌ | 需 linux/arm64 环境（见 [scripts/build-rootfs.md](../scripts/build-rootfs.md)） |
 | 真机验证 | ⏸ | 需要 `adb devices` 有设备；当前未连接 |
 
-## 5. 与 CI 的关系
+## 5. 已知平台坑
+
+| 坑 | 现象 | 修复要点 |
+| --- | --- | --- |
+| **targetSdk 36 强制 edge-to-edge** | 应用内容画到状态栏/导航栏下面，标题栏被状态栏压住（页面自身看不出问题，桌面浏览器截图也发现不了，只有真机才暴露） | 把 systemBars + IME insets 作为 **padding 加到 content 根视图**（`findViewById(android.R.id.content)`）。**不要挂在 WebView 上**——insets 会被 WebView 自己消费掉，监听器不生效。 |
+
+## 6. 与 CI 的关系
 
 `.github/workflows/apk.yml` 与 `rootfs.yml` 是真构建：前者 JDK 17 + Android SDK 36 + `testDebugUnitTest` + `assembleDebug`，后者 `ubuntu-24.04-arm` + mmdebstrap。workflow 只负责 checkout、设置环境、调用构建，具体命令以本文档与 `scripts/` 为准，不要在两处各写一套。

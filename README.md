@@ -23,7 +23,7 @@ pi-go 的隔离边界只有两条，不多不少：
 
 | 部分 | 位置 | 状态 |
 | --- | --- | --- |
-| Android 薄壳 | `app/` | 骨架：可编译 |
+| Android 薄壳 | `app/` | 骨架：可编译；debug APK 8.05 MiB（UI 移进控制面后，从 30.81 MiB 降下来） |
 | Go 控制面（静态单二进制） | `api/` | 状态、服务控制、日志、exec、tmux 终端、会话、Pi RPC、插件开关 |
 | rootfs 构建（Ubuntu 24.04 arm64，两层） | `sandbox/` | 脚本完成；arm64 chroot 构建跑通；制品见 [docs/rootfs-layers.md](docs/rootfs-layers.md) |
 | 文档 | `docs/` | isolation / build / install / agents / toolchain / rootfs-layers |
