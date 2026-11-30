@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+# build-proot.sh - build an Android (bionic) proot for arm64-v8a.
+#
+# talloc is linked statically, so the output is a single executable whose only
+# NEEDED entries are Android system libraries. Ubuntu's proot cannot be shipped:
+# its ELF interpreter is /lib/ld-linux-aarch64.so.1, which does not exist on
+# Android (see docs/decisions/targetsdk-28.md and AGENTS.md).
+#
+# Env:
+#   ANDROID_NDK_HOME  required
+#   API               Android API level to target (default 28, matches minSdk)
+#   PROOT_REPO/REF    default termux/proot @ master
+#   TALLOC_REPO/REF   default samba talloc @ master
+#   OUT               output dir (default dist/proot)
+set -euo pipefail
+
+API=${API:-28}
+OUT=${OUT:-dist/proot}
+WORK=${WORK:-$(mktemp -d)}
+PROOT_REPO=${PROOT_REPO:-https://github.com/termux/proot}
+PROOT_REF=${PROOT_REF:-master}
+TALLOC_REPO=${TALLOC_REPO:-https://git.samba.org/talloc.git}
+TALLOC_REF=${TALLOC_REF:-master}
+
+: "${ANDROID_NDK_HOME:?ANDROID_NDK_HOME must point at an NDK (r23+)}"
+
+HOST_TAG=linux-x86_64
+TOOLCHAIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/$HOST_TAG"
+CC="$TOOLCHAIN/bin/aarch64-linux-android${API}-clang"
+AR="$TOOLCHAIN/bin/llvm-ar"
+RANLIB="$TOOLCHAIN/bin/llvm-ranlib"
+STRIP="$TOOLCHAIN/bin/llvm-strip"
+PREFIX="$WORK/sysroot"
+
+log() { printf '[build-proot] %s\n' "$*"; }
+
+[ -x "$CC" ] || { log "missing compiler: $CC"; exit 1; }
+mkdir -p "$OUT" "$PREFIX"
+
+# --- 1. talloc (static) ------------------------------------------------------
+log "cloning talloc from $TALLOC_REPO"
+git clone --quiet "$TALLOC_REPO" "$WORK/talloc"
+git -C "$WORK/talloc" fetch --quiet --depth 1 origin "$TALLOC_REF"
+git -C "$WORK/talloc" checkout --quiet FETCH_HEAD
+TALLOC_COMMIT=$(git -C "$WORK/talloc" rev-parse HEAD)
+log "talloc commit $TALLOC_COMMIT"
+
+log "configuring talloc (this is where a host-toolchain problem usually shows up)"
+cd "$WORK/talloc"
+# talloc uses waf behind ./configure; python3 must be present on the runner.
+CC="$CC" AR="$AR" RANLIB="$RANLIB" \
+  ./configure --host=aarch64-linux-android --prefix="$PREFIX" \
+    --disable-shared --enable-static --disable-python --disable-rpath \
+    --without-gettext 2>&1 | tail -30
+make -j"$(nproc)" 2>&1 | tail -20
+make install 2>&1 | tail -10
+log "talloc static lib: $(ls -l "$PREFIX/lib/libtalloc.a" 2>/dev/null || echo MISSING)"
+
+# --- 2. proot ---------------------------------------------------------------
+log "cloning proot from $PROOT_REPO"
+git clone --quiet "$PROOT_REPO" "$WORK/proot"
+git -C "$WORK/proot" fetch --quiet --depth 1 origin "$PROOT_REF"
+git -C "$WORK/proot" checkout --quiet FETCH_HEAD
+PROOT_COMMIT=$(git -C "$WORK/proot" rev-parse HEAD)
+log "proot commit $PROOT_COMMIT"
+
+cd "$WORK/proot/src"
+# Link talloc statically; -static-libgcc keeps the only shared deps to bionic.
+make -j"$(nproc)" \
+  CC="$CC" LD="$CC" \
+  CFLAGS="-O2 -I$PREFIX/include" \
+  LDFLAGS="-L$PREFIX/lib -static-libgcc" \
+  LIBS="-ltalloc -ldl" 2>&1 | tail -40
+
+BIN="$WORK/proot/src/proot"
+[ -f "$BIN" ] || { log "proot binary not produced"; exit 1; }
+cp "$BIN" "$OUT/proot"
+"$STRIP" "$OUT/proot" || true
+chmod 755 "$OUT/proot"
+
+# --- 3. assertions (also enforced again in CI) ------------------------------
+log "interpreter:"; readelf -l "$OUT/proot" | grep -i interpreter || true
+log "file:"; file "$OUT/proot"
+log "NEEDED:"; readelf -d "$OUT/proot" | grep NEEDED || true
+
+fail=0
+readelf -l "$OUT/proot" | grep -qi 'interpreter.*linker64' \
+  || { log "FAIL: interpreter is not /system/bin/linker64"; fail=1; }
+readelf -d "$OUT/proot" | grep NEEDED | grep -qi 'libtalloc\|ld-linux' \
+  && { log "FAIL: NEEDED still references libtalloc or ld-linux"; fail=1; }
+[ "$fail" -eq 0 ] || exit 1
+
+printf 'proot %s\ntalloc %s\n' "$PROOT_COMMIT" "$TALLOC_COMMIT" > "$OUT/proot.commit.txt"
+sha256sum "$OUT/proot" | awk '{print $1}' > "$OUT/proot.sha256"
+log "done: $(ls -l "$OUT/proot" | awk '{print $5}') bytes, sha256 $(cat "$OUT/proot.sha256")"

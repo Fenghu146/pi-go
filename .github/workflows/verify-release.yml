@@ -1,0 +1,41 @@
+name: verify-release
+
+# Verifies a PUBLISHED rootfs bundle without rebuilding it. The rootfs build
+# takes tens of minutes, which is why "does the thing we shipped actually boot"
+# never got an automatic answer. This runs on arm64 with root and only downloads
+# the assets, so it finishes in minutes.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to verify
+        required: true
+        default: rootfs-v0.1.1
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          mkdir -p dist/release
+          gh release download "$TAG" \
+            --repo "${{ github.repository }}" \
+            --pattern '*.tar.gz' \
+            --pattern '*.json' \
+            --dir dist/release
+          ls -l dist/release
+
+      - name: Verify bundle (runtime checks, arm64 + root)
+        run: |
+          sudo bash ./scripts/verify-rootfs.sh \
+            dist/release/*core*.tar.gz \
+            dist/release/*extra*.tar.gz \
+            dist/release/*manifest*.json

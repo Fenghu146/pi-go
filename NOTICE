@@ -26,5 +26,21 @@ Licensed under the Apache License, Version 2.0 (see LICENSE).
 第三方组件
 --------------------------------------------------------------------------------
 
-本仓库当前不包含第三方源代码。构建产物（rootfs、APK、agent 二进制）会包含
-第三方软件，其许可证随产物分发，不在本 NOTICE 的覆盖范围内。
+本仓库当前不包含第三方源代码，但**分发的 APK 会包含由源码构建的第三方程序**。
+以下组件是**独立程序**，按各自许可证聚合分发，不改变本项目主体（Apache-2.0）的许可：
+
+1. proot（GPLv2+）
+   - 来源：Termux 的 proot fork，`https://github.com/termux/proot`
+   - 实际使用的 commit 记录在构建产物旁的 `proot.commit.txt`
+     （由 `scripts/build-proot.sh` 在 CI 中生成）
+   - 获取源码：`git clone https://github.com/termux/proot` 并 checkout 上述 commit
+
+2. libtalloc（LGPLv3+）
+   - 来源：Samba talloc，`https://git.samba.org/?p=talloc.git`
+   - 实际使用的 commit 记录在 `proot.commit.txt` 第二行
+   - 以静态库形式链入 proot，不单独分发
+
+构建方式与断言见 `third_party/proot/README.md` 与 `third_party/talloc/README.md`。
+
+rootfs 产物中另含 Ubuntu 24.04 的软件包，其许可证随产物分发，不在本 NOTICE 的覆盖范围内。
+

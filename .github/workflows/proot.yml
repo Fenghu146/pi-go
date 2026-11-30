@@ -1,0 +1,66 @@
+name: proot
+
+# Builds the Android (bionic) proot that ships in the APK. The artifact is the
+# only proot we may distribute: Ubuntu's is glibc-linked and cannot be exec'd
+# on Android. See third_party/proot/README.md.
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "scripts/build-proot.sh"
+      - "third_party/**"
+      - ".github/workflows/proot.yml"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install tooling
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends git python3 make file binutils
+
+      - name: Set up Android NDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "ndk;28.2.13676358"
+          log-accepted-android-sdk-licenses: true
+
+      - name: Build proot (talloc static)
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/28.2.13676358
+        run: bash ./scripts/build-proot.sh
+
+      - name: Assert the ELF is Android-native
+        run: |
+          set -euo pipefail
+          BIN=dist/proot/proot
+          echo "--- interpreter ---"
+          readelf -l "$BIN" | grep -i interpreter
+          readelf -l "$BIN" | grep -qi 'interpreter.*linker64' \
+            || { echo "::error::interpreter is not /system/bin/linker64"; exit 1; }
+          echo "--- file ---"
+          file "$BIN"
+          file "$BIN" | grep -qi 'aarch64' || { echo "::error::not aarch64"; exit 1; }
+          file "$BIN" | grep -qi 'ld-linux' && { echo "::error::glibc interpreter"; exit 1; }
+          echo "--- NEEDED ---"
+          readelf -d "$BIN" | grep NEEDED
+          if readelf -d "$BIN" | grep NEEDED | grep -qi 'libtalloc\|ld-linux'; then
+            echo "::error::NEEDED still references libtalloc or ld-linux"
+            exit 1
+          fi
+          echo "--- sha256 ---"
+          cat dist/proot/proot.sha256
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pigo-proot-${{ github.sha }}
+          path: |
+            dist/proot/proot
+            dist/proot/proot.sha256
+            dist/proot/proot.commit.txt
+          retention-days: 30
