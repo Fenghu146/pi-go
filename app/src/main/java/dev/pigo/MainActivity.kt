@@ -3,7 +3,9 @@ package dev.pigo
 import android.app.Activity
 import android.annotation.SuppressLint
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.view.WindowInsets
 import android.webkit.WebView
 import android.webkit.WebViewClient
 
@@ -33,8 +35,30 @@ class MainActivity : Activity() {
             allowContentAccess = false
         }
         web.webViewClient = WebViewClient()
+        // targetSdk 36 draws edge-to-edge by default; keep the web UI clear of the
+        // status and navigation bars instead of letting the header sit under them.
         setContentView(web)
+        applySystemBarInsets(findViewById(android.R.id.content))
         web.loadUrl(controlUrl())
+    }
+
+    private fun applySystemBarInsets(view: android.view.View) {
+        view.setOnApplyWindowInsetsListener { v, insets ->
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.ime())
+                v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            } else {
+                @Suppress("DEPRECATION")
+                v.setPadding(
+                    insets.systemWindowInsetLeft,
+                    insets.systemWindowInsetTop,
+                    insets.systemWindowInsetRight,
+                    insets.systemWindowInsetBottom,
+                )
+            }
+            insets
+        }
+        view.requestApplyInsets()
     }
 
     override fun onDestroy() {
