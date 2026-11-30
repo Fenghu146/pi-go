@@ -73,6 +73,9 @@
 - **所有 `.ps1` 一律保存为 UTF-8 with BOM。** Windows PowerShell 5.1 会把无 BOM 的 UTF-8 当 ANSI(GBK) 读，中文会切断字符串并造成语法错误（已踩过）。
 - **版本矩阵以 [docs/build.md](docs/build.md) 为准**（Gradle 8.14.3 + AGP 8.11.x + JDK 17 + compileSdk 36，不用 NDK）。AGP 提示需要更高 Gradle 时**升 Gradle**，不要为了迁就 Gradle 降 AGP——降 AGP 不认 compileSdk 36。
 - `gradle/wrapper/gradle-wrapper.jar` 与 `gradle-wrapper.properties` 以骨架提交的为准，不要自行生成或覆盖。
+- **传 release 资产前先把本地文件改成规范文件名。** `gh 2.103.2` 会**忽略** `path#name` 重命名语法，资产直接用本地文件名；本仓库踩过一次（资产变成 `4647d62c-…` 前缀），只能删掉整个 release 重来。
+- **git 全局代理指向一个没在监听的端口时，push 会卡约 21 秒后报 `Could not connect to server`，而不是直接告诉你代理不可用。** 先 `Test-NetConnection 127.0.0.1 <port>` 判断代理是否活着，再用 `git -c http.proxy= push` 直连。
+- **git 走不通而 `api.github.com` 通时，可以用 `gh api` 提交**：建 blob → tree（`base_tree` 取远端 HEAD 的 tree）→ commit → `PATCH refs/heads/main`。用 `git cat-file commit <sha>` 取出原始 message 与 author/committer 时间戳一并传给 API，能复现出**完全相同**的 SHA（本仓库 a3e9884 已实测），不会造成本地与远端分叉。
 
 ## 4. 验证
 

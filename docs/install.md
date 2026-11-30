@@ -57,21 +57,43 @@ List of devices attached
 
 开发机当前实测为空列表（未连接），所以上述"正常一行"还没有在本机走过。
 
-## 5. rootfs 下载与安装
+## 5. rootfs 获取与安装
 
-rootfs 不进 APK。首启按发行版的两层制品下载：先读 manifest，再按 `core` → `extra` 顺序下载。详见 [rootfs-layers.md](rootfs-layers.md)。
+rootfs 不进 APK。首次向导必须给两条路，**默认走本地侧载**。理由不是图省事：目标用户在中国，`github.com` 与 `uploads.github.com` 都可能不可达，只做在线下载的话第一版在用户手上必然装不上。
 
-### 默认 URL（固定 tag `rootfs-v0.1.0`）
+层结构、manifest 字段与校验脚本见 [rootfs-layers.md](rootfs-layers.md)。
+
+### 5.1 首选：本地侧载
+
+用户在电脑上把两个包放进手机，进 app 后用系统文件选择器指定。以下命令只由用户手动执行，app 不代跑：
+
+```powershell copy Copy ADB Push Rootfs
+adb push pigo-rootfs-core-0.1.0-arm64.tar.zst /sdcard/Download/
+adb push pigo-rootfs-extra-0.1.0-arm64.tar.zst /sdcard/Download/
+adb shell am start -n dev.pigo/.MainActivity
+```
+
+进 app：首次向导 → **从本地导入** → 依次选择 core、extra（有 manifest.json 就一并选上，以 manifest 为唯一真值）。
+
+**校验必须做，失败要同时显示期望值与实际值**：
+
+1. 提供 manifest 时：核对文件名、字节数、sha256 三项。任一不符 → 拒绝安装，界面显示 `expected <sha256> / got <sha256>` 与 `expected <bytes> / got <bytes>`。
+2. 只给两个包、没给 manifest 时：用内置常量里的两对 `(size, sha256)` 当期望值，判定规则相同。
+3. 校验通过才解压，顺序 core → extra。侧载路径完全不依赖网络，是 alpha 阶段的主路径。
+
+### 5.2 附加：在线下载
+
+网络下载是附加项。基址是一个常量，默认指向 GitHub Releases，可替换：
 
 ```
-https://github.com/Fenghu146/pi-go/releases/download/rootfs-v0.1.0/pigo-rootfs-0.1.0-manifest.json
-https://github.com/Fenghu146/pi-go/releases/download/rootfs-v0.1.0/pigo-rootfs-core-0.1.0-arm64.tar.zst
-https://github.com/Fenghu146/pi-go/releases/download/rootfs-v0.1.0/pigo-rootfs-extra-0.1.0-arm64.tar.zst
+https://github.com/Fenghu146/pi-go/releases/download/rootfs-v0.1.0/
 ```
 
-基址要写成一个常量。**自定义镜像基址（换国内镜像/自建托管）未实现**——本机在国内，直连 GitHub Releases 拉 100 MB 可能很慢甚至失败，实现时只换常量、不要把 URL 散落进各处逻辑。
+先取 `pigo-rootfs-0.1.0-manifest.json`，再按 manifest 的 `layers` 顺序取 `core`、`extra`。
 
-### 实测体积
+**自定义镜像基址（换国内镜像/自建托管）尚未实现。** 实现时只改这个常量，不要把 URL 散落进各处逻辑。
+
+### 5.3 实测体积与顺序
 
 | 项 | core | extra | 合计 |
 | --- | --- | --- | --- |
@@ -79,17 +101,17 @@ https://github.com/Fenghu146/pi-go/releases/download/rootfs-v0.1.0/pigo-rootfs-e
 | 解压后占用 | 308 MiB | — | 760 MiB |
 | 磁盘（含开销） | 约 348 MiB | — | 约 865 MiB |
 
-- 顺序下载（下 core → 校验 → 解 → 删包 → 下 extra → 校验 → 解 → 删包）：峰值约 **0.97 GiB**。
+- 一层一清（校验 → 解 → 删包，再下一层）：峰值约 **0.97 GiB**。
 - 两层压缩包同时留存：峰值约 **1.03 GiB**。
 - **安装器空间预检按 1.2 GiB。**
 
-耗时取决于网络：按 20 MB/s 算 203 MB 约 10 s 下载，解压在手机上约 30–90 s（受 CPU 与存储影响，首次冷启动更慢）。蜂窝网络按 1–2 MB/s 估算。
+侧载与在线下载的峰值相同：两条路都按"解一层、删一包"实现，不要因为文件已在本地就跳过删包。按 20 MB/s 算 203 MB 约 10 s 下载；解压在手机上约 30–90 s（受 CPU 与存储影响，首次冷启动更慢）。
 
-### 安装行为
+### 5.4 安装行为
 
 1. 解压是**流式**的（`zstd -dc | tar -x`），不落中间 `.tar`。
-2. 但断点续传要求压缩包在校验与解压完成前一直占盘，所以"删包"必须发生在解压成功之后。
-3. 每个包下载后先校验 `sha256` 与字节数（见 [rootfs-layers.md](rootfs-layers.md)），不一致立即中止，保留已解出的层不动。
+2. 断点续传要求压缩包在校验与解压完成前一直占盘，所以"删包"必须发生在解压成功之后。
+3. 校验失败立即中止，已解出的层保持不动，不要留下"半个 rootfs"。
 4. 解压后沙箱内 `/workspace` 为空，其余路径只读。
 
 内存提醒：可用内存约 4 GiB，解压时是 IO 与 page cache 的峰值，导前先看 `free -m`。
