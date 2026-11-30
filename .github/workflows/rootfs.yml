@@ -73,6 +73,14 @@ jobs:
             grep -qx "$f" /tmp/core.list || { echo "missing $f"; exit 1; }
           done
 
+      - name: Verify bundle (runtime checks on arm64)
+        run: |
+          # arm64 runner + root: the chroot runtime checks must NOT be skipped.
+          sudo ./scripts/verify-rootfs.sh \
+            dist/rootfs/pigo-rootfs-core-*.tar.gz \
+            dist/rootfs/pigo-rootfs-extra-*.tar.gz \
+            dist/rootfs/manifest.json
+
       - uses: actions/upload-artifact@v4
         with:
           name: pigo-rootfs-${{ github.sha }}
