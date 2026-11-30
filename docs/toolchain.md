@@ -187,5 +187,8 @@ C:\Users\35015\AppData\Local\Microsoft\WinGet\Packages\Meta.Zstandard_Microsoft.
 | zstd 缺失 | `winget install --id Meta.Zstandard`（`1.6.0`） | 已处理 |
 | `JAVA_HOME` 为空 | 设为用户级，指向 JDK 17 | 已处理 |
 | `ANDROID_NDK_HOME` | 不设（无 native 代码） | 按要求不设 |
-| CI 因账号账单无法运行 job | YAML 无问题；已提供本地替代 `scripts/build-apk.ps1`、`scripts/build-rootfs.md` | 待账号侧处理 |
-| `app/` 骨架 | 由另一个线程产出，尚未导入 | 待 URL |
+| CI 因账号账单无法运行 job | YAML 无问题；已提供本地替代 `scripts/build-apk.ps1`、`scripts/build-rootfs.md` | 待账号侧处理；仓库已转 public |
+| 本机 SDK 平台包缺 `android.jar`（34/35/36 全部缺，只剩 data/skins/templates） | 删除 `platforms/android-36` 后 `sdkmanager --install "platforms;android-36"`，jar 恢复（26.5 MB） | 已处理；34/35 仍缺，未用到 |
+| `proxy.golang.org` 不可达 | 使用 `GOPROXY=https://goproxy.cn,direct` | 已记录，交叉编译通过 |
+| git 全局 `http.proxy=http://127.0.0.1:10090` 未运行时 push 失败 | `git -c http.proxy= push` 直连绕过 | 已记录 |
+| `app/` 骨架 | 已导入，APK 构建通过 | 完成 |

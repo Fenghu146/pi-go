@@ -57,29 +57,42 @@ List of devices attached
 
 开发机当前实测为空列表（未连接），所以上述"正常一行"还没有在本机走过。
 
-## 5. 首次启动与 rootfs
+## 5. rootfs 下载与安装
 
-首次启动需要一份 rootfs。按当前设计，rootfs 作为独立产物分发（见 [scripts/build-rootfs.md](../scripts/build-rootfs.md)），由用户在应用内选择本地文件导入。
+rootfs 不进 APK。首启按发行版的两层制品下载：先读 manifest，再按 `core` → `extra` 顺序下载。详见 [rootfs-layers.md](rootfs-layers.md)。
 
-**预期体积与耗时（估算，未实测）**：
+### 默认 URL（固定 tag `rootfs-v0.1.0`）
 
-| 项 | 估算 | 依据 |
-| --- | --- | --- |
-| rootfs 产物（`.tar.zst`） | 约 60–120 MiB | Ubuntu 24.04 最小系统 + tmux/git/curl，zstd 压缩 |
-| 手机上解包后占用 | 约 250–400 MiB | 解压膨胀，外加 overlay 层 |
-| 磁盘峰值需求 | 约 0.5 GB | 产物 + 解包结果同时存在 |
-| 下载耗时 | 100 MiB 在 20 MB/s 下约 5 s | 取决于网络；蜂窝网络下按 1–2 MB/s 算 |
-| 解包耗时 | 手机上约 30–90 s | 受 CPU 与存储影响，首次冷启动更慢 |
+```
+https://github.com/Fenghu146/pi-go/releases/download/rootfs-v0.1.0/pigo-rootfs-0.1.0-manifest.json
+https://github.com/Fenghu146/pi-go/releases/download/rootfs-v0.1.0/pigo-rootfs-core-0.1.0-arm64.tar.zst
+https://github.com/Fenghu146/pi-go/releases/download/rootfs-v0.1.0/pigo-rootfs-extra-0.1.0-arm64.tar.zst
+```
 
-注意：agent 二进制（例如 Amp 的 149 MiB 单文件）**不在** rootfs 里，走 `agents.d` 的 `install.method: copy-in` 单独导入，所以首次装完 agent 后磁盘占用还要再加。
+基址要写成一个常量。**自定义镜像基址（换国内镜像/自建托管）未实现**——本机在国内，直连 GitHub Releases 拉 100 MB 可能很慢甚至失败，实现时只换常量、不要把 URL 散落进各处逻辑。
 
-导入行为：
+### 实测体积
 
-1. 流式复制，不做原地挂载（原因见 [isolation.md](isolation.md) 第 4 节）。
-2. 复制后校验 `sha256`，失败则中止并保留原 rootfs。
-3. 解包后沙箱内 `/workspace` 为空，其余路径只读。
+| 项 | core | extra | 合计 |
+| --- | --- | --- | --- |
+| 下载（tar.zst） | 97 MB | 106 MB | 203 MB |
+| 解压后占用 | 308 MiB | — | 760 MiB |
+| 磁盘（含开销） | 约 348 MiB | — | 约 865 MiB |
 
-内存提醒：可用内存约 4 GiB，导入与解包同时进行时是内存与 IO 的峰值，导前先看 `free -m`。
+- 顺序下载（下 core → 校验 → 解 → 删包 → 下 extra → 校验 → 解 → 删包）：峰值约 **0.97 GiB**。
+- 两层压缩包同时留存：峰值约 **1.03 GiB**。
+- **安装器空间预检按 1.2 GiB。**
+
+耗时取决于网络：按 20 MB/s 算 203 MB 约 10 s 下载，解压在手机上约 30–90 s（受 CPU 与存储影响，首次冷启动更慢）。蜂窝网络按 1–2 MB/s 估算。
+
+### 安装行为
+
+1. 解压是**流式**的（`zstd -dc | tar -x`），不落中间 `.tar`。
+2. 但断点续传要求压缩包在校验与解压完成前一直占盘，所以"删包"必须发生在解压成功之后。
+3. 每个包下载后先校验 `sha256` 与字节数（见 [rootfs-layers.md](rootfs-layers.md)），不一致立即中止，保留已解出的层不动。
+4. 解压后沙箱内 `/workspace` 为空，其余路径只读。
+
+内存提醒：可用内存约 4 GiB，解压时是 IO 与 page cache 的峰值，导前先看 `free -m`。
 
 ## 6. 冒烟检查
 
