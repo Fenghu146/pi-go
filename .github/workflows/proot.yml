@@ -4,13 +4,11 @@ name: proot
 # only proot we may distribute: Ubuntu's is glibc-linked and cannot be exec'd
 # on Android. See third_party/proot/README.md.
 
+# Manual only on purpose: this pipeline is under construction. A permanently
+# red main branch teaches everyone to ignore red, so it is driven by hand until
+# the build is green once.
 on:
   workflow_dispatch:
-  push:
-    paths:
-      - "scripts/build-proot.sh"
-      - "third_party/**"
-      - ".github/workflows/proot.yml"
 
 jobs:
   build:

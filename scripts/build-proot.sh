@@ -19,8 +19,7 @@ OUT=${OUT:-dist/proot}
 WORK=${WORK:-$(mktemp -d)}
 PROOT_REPO=${PROOT_REPO:-https://github.com/termux/proot}
 PROOT_REF=${PROOT_REF:-master}
-TALLOC_REPO=${TALLOC_REPO:-https://git.samba.org/talloc.git}
-TALLOC_REF=${TALLOC_REF:-master}
+TALLOC_URL=${TALLOC_URL:-https://www.samba.org/ftp/talloc/talloc-2.4.2.tar.gz}
 
 : "${ANDROID_NDK_HOME:?ANDROID_NDK_HOME must point at an NDK (r23+)}"
 
@@ -38,12 +37,15 @@ log() { printf '[build-proot] %s\n' "$*"; }
 mkdir -p "$OUT" "$PREFIX"
 
 # --- 1. talloc (static) ------------------------------------------------------
-log "cloning talloc from $TALLOC_REPO"
-git clone --quiet "$TALLOC_REPO" "$WORK/talloc"
-git -C "$WORK/talloc" fetch --quiet --depth 1 origin "$TALLOC_REF"
-git -C "$WORK/talloc" checkout --quiet FETCH_HEAD
-TALLOC_COMMIT=$(git -C "$WORK/talloc" rev-parse HEAD)
-log "talloc commit $TALLOC_COMMIT"
+# The samba git server refuses anonymous clones here (exit 128), and the
+# release tarball is the better cross-compile target anyway. TALLOC_SHA is the
+# sha256 of that tarball, recorded so the build is reproducible.
+log "downloading talloc $TALLOC_URL"
+curl -fsSL "$TALLOC_URL" -o "$WORK/talloc.tar.gz"
+TALLOC_SHA=$(sha256sum "$WORK/talloc.tar.gz" | awk '{print $1}')
+log "talloc tarball sha256 $TALLOC_SHA"
+mkdir -p "$WORK/talloc"
+tar -xzf "$WORK/talloc.tar.gz" -C "$WORK/talloc" --strip-components=1
 
 log "configuring talloc (this is where a host-toolchain problem usually shows up)"
 cd "$WORK/talloc"
@@ -51,7 +53,8 @@ cd "$WORK/talloc"
 CC="$CC" AR="$AR" RANLIB="$RANLIB" \
   ./configure --host=aarch64-linux-android --prefix="$PREFIX" \
     --disable-shared --enable-static --disable-python --disable-rpath \
-    --without-gettext 2>&1 | tail -30
+    --without-gettext --cross-compile --cross-execute='sh -c "exit 1"' \
+    2>&1 | tail -40
 make -j"$(nproc)" 2>&1 | tail -20
 make install 2>&1 | tail -10
 log "talloc static lib: $(ls -l "$PREFIX/lib/libtalloc.a" 2>/dev/null || echo MISSING)"
@@ -90,6 +93,6 @@ readelf -d "$OUT/proot" | grep NEEDED | grep -qi 'libtalloc\|ld-linux' \
   && { log "FAIL: NEEDED still references libtalloc or ld-linux"; fail=1; }
 [ "$fail" -eq 0 ] || exit 1
 
-printf 'proot %s\ntalloc %s\n' "$PROOT_COMMIT" "$TALLOC_COMMIT" > "$OUT/proot.commit.txt"
+printf 'proot %s\ntalloc-tarball %s\n' "$PROOT_COMMIT" "$TALLOC_SHA" > "$OUT/proot.commit.txt"
 sha256sum "$OUT/proot" | awk '{print $1}' > "$OUT/proot.sha256"
 log "done: $(ls -l "$OUT/proot" | awk '{print $5}') bytes, sha256 $(cat "$OUT/proot.sha256")"
