@@ -57,6 +57,8 @@ api/pigo-control
 *.rootfs.tar.gz
 *.rootfs.tar.zst
 *.tar.gz
+# 测试 fixture 很小且必须随仓库提交，否则单测在 CI 上找不到资源
+!app/src/test/resources/*.tar.gz
 *.tar.zst
 *.tar.xz
 
