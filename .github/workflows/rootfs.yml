@@ -64,9 +64,9 @@ jobs:
       - name: Inspect core layer
         run: |
           cd dist/rootfs
-          zstd -dc pigo-rootfs-core-*-arm64.tar.zst | tar -tv | head -40
+          gzip -dc pigo-rootfs-core-*-arm64.tar.gz | tar -tv | head -40
           # The core layer must carry sshd, tmux, tini, proot and the control plane.
-          zstd -dc pigo-rootfs-core-*-arm64.tar.zst | tar -tf - > /tmp/core.list
+          gzip -dc pigo-rootfs-core-*-arm64.tar.gz | tar -tf - > /tmp/core.list
           for f in usr/sbin/sshd usr/bin/tmux usr/bin/tini usr/bin/proot \
                    opt/pigo/bin/pigo-control opt/pigo/bin/entrypoint.sh \
                    opt/pigo/etc/sshd_config; do
@@ -77,7 +77,7 @@ jobs:
         with:
           name: pigo-rootfs-${{ github.sha }}
           path: |
-            dist/rootfs/pigo-rootfs-core-*.tar.zst
-            dist/rootfs/pigo-rootfs-extra-*.tar.zst
+            dist/rootfs/pigo-rootfs-core-*.tar.gz
+            dist/rootfs/pigo-rootfs-extra-*.tar.gz
             dist/rootfs/manifest.json
           retention-days: 14

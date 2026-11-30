@@ -309,11 +309,13 @@ core.close(); ext.close()
 print(f"packed core={counts['core']} extra={counts['extra']} skipped={skipped}")
 PY
 
-core_name="pigo-rootfs-core-${VERSION}-arm64.tar.zst"
-extra_name="pigo-rootfs-extra-${VERSION}-arm64.tar.zst"
-log "compressing layers (zstd -19, jobs=$JOBS)"
-zstd -19 -T"$JOBS" -q -f "$WORK/core.tar" -o "$OUT/$core_name"
-zstd -19 -T"$JOBS" -q -f "$WORK/extra.tar" -o "$OUT/$extra_name"
+# Release artifacts are gzip: Android decompresses them with java.util.zip,
+# because zstd-jni ships linux/glibc native libraries that bionic cannot load.
+core_name="pigo-rootfs-core-${VERSION}-arm64.tar.gz"
+extra_name="pigo-rootfs-extra-${VERSION}-arm64.tar.gz"
+log "compressing layers (gzip -9)"
+gzip -9 -c "$WORK/core.tar"  > "$OUT/$core_name"
+gzip -9 -c "$WORK/extra.tar" > "$OUT/$extra_name"
 
 core_sha=$(sha256sum "$OUT/$core_name" | awk '{print $1}')
 extra_sha=$(sha256sum "$OUT/$extra_name" | awk '{print $1}')
@@ -327,6 +329,7 @@ cat >"$OUT/manifest.json" <<EOF
   "version": "${VERSION}",
   "arch": "arm64",
   "suite": "${SUITE}",
+  "compression": "gzip",
   "pi_version": "$(cat "$ROOT/opt/pigo/etc/pi-version")",
   "node_version": "${NODE_VERSION}",
   "core": {"file": "${core_name}", "sha256": "${core_sha}", "bytes": ${core_size}},
