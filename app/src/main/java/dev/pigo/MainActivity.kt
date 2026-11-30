@@ -193,6 +193,7 @@ class MainActivity : Activity() {
             allowContentAccess = false
         }
         view.webViewClient = WebViewClient()
+        view.addJavascriptInterface(HostBridge(), "PigoHost")
         web = view
         setContentView(view)
         applySystemBarInsets(findViewById(android.R.id.content))
@@ -228,6 +229,33 @@ class MainActivity : Activity() {
         handler.removeCallbacks(pollRunnable)
         web?.destroy()
         super.onDestroy()
+    }
+
+    /* ---------------- settings bridge ---------------- */
+
+    /** Exposed to the control plane's settings page as window.PigoHost. */
+    inner class HostBridge {
+        @android.webkit.JavascriptInterface
+        fun rootfsVersion(): String = RootfsInstaller.installedVersion(this@MainActivity) ?: "未安装"
+
+        @android.webkit.JavascriptInterface
+        fun reimportRootfs() {
+            runOnUiThread { confirmReimport() }
+        }
+    }
+
+    private fun confirmReimport() {
+        val current = RootfsInstaller.installedVersion(this) ?: "未安装"
+        android.app.AlertDialog.Builder(this)
+            .setTitle("重新导入 rootfs")
+            .setMessage(
+                "将替换当前 rootfs（版本 $current → ${RootfsInstaller.VERSION}）。\n\n" +
+                    "沙箱内已安装的软件会丢失；工作区文件（/workspace）保留。\n" +
+                    "新版本全部校验通过后才切换，失败会保留当前版本可用。",
+            )
+            .setPositiveButton("继续") { _, _ -> showWizard() }
+            .setNegativeButton("取消", null)
+            .show()
     }
 
     private fun text(value: String, size: Float, color: String): TextView = TextView(this).apply {

@@ -128,9 +128,15 @@ object RootfsInstaller {
             throw VerifyError("空间不足：需要 ${PREFLIGHT_BYTES shr 20} MiB，当前 ${available shr 20} MiB")
         }
 
+        // Staged replace: unpack into rootfs.new, swap only after everything
+        // verified. The old tree stays usable if anything fails.
         val root = rootfsDir(ctx)
-        if (root.exists()) root.deleteRecursively()
-        if (!root.mkdirs()) throw IOException("无法创建 ${root.absolutePath}")
+        val staging = File(ctx.filesDir, "rootfs.new")
+        val retired = File(ctx.filesDir, "rootfs.old")
+        staging.deleteRecursively()
+        retired.deleteRecursively()
+        if (!staging.mkdirs()) throw IOException("无法创建 ${staging.absolutePath}")
+        log("解包到暂存目录 rootfs.new（workspace 不受影响）")
 
         for (expect in expects) {
             val pick = all.firstOrNull { it.bytes == expect.bytes }
@@ -141,7 +147,7 @@ object RootfsInstaller {
             try {
                 verify(archive, expect, pick.name, log)
                 val t0 = System.currentTimeMillis()
-                unpack(archive, root, log)
+                unpack(archive, staging, log)
                 log("${expect.layer} 解压耗时 ${(System.currentTimeMillis() - t0) / 1000}s")
             } finally {
                 archive.delete()
@@ -149,7 +155,15 @@ object RootfsInstaller {
             }
         }
 
-        File(root, ".pigo-version").writeText(VERSION)
+        File(staging, ".pigo-version").writeText(VERSION)
+        // Swap only now: old -> rootfs.old, then new -> rootfs. Any failure restores.
+        if (root.exists() && !root.renameTo(retired)) throw IOException("无法移走旧 rootfs")
+        if (!staging.renameTo(root)) {
+            retired.renameTo(root)
+            throw IOException("无法启用新 rootfs，已恢复旧版本")
+        }
+        retired.deleteRecursively()
+        log("已切换到新的 rootfs（旧版本已删除，workspace 未动）")
         val top = topLevel(ctx)
         val secs = (System.currentTimeMillis() - started) / 1000
         log("完成：版 $VERSION，用时 ${secs}s，顶层 " + top.joinToString(" "))

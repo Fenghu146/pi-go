@@ -74,6 +74,7 @@
 - **版本矩阵以 [docs/build.md](docs/build.md) 为准**（Gradle 8.14.3 + AGP 8.11.x + JDK 17 + compileSdk 36，不用 NDK）。AGP 提示需要更高 Gradle 时**升 Gradle**，不要为了迁就 Gradle 降 AGP——降 AGP 不认 compileSdk 36。
 - `gradle/wrapper/gradle-wrapper.jar` 与 `gradle-wrapper.properties` 以骨架提交的为准，不要自行生成或覆盖。
 - **Android 侧禁止引入需要 native 库的 JVM 依赖**（`zstd-jni`、`sqlite-jdbc`、`netty-tcnative` 之类），除非确认有 arm64 Android 的预编译 `.so`。桌面 JVM 能跑不代表 bionic 能跑——本项目已经踩过：`zstd-jni` 在桌面解压正常，真机上 `ZstdInputStream` 构造即抛 `UnsatisfiedLinkError: libzstd-jni-*.so not found`，把导入炸在解包第一行。加依赖前先在 APK 里确认 `lib/<abi>/` 是否真的有对应 `.so`（`./gradlew scanNativeLibs` 会列出依赖里的 `.so`）。
+- **从 Windows 提交的可执行文件必须在索引里是 `100755`。** git for Windows 不会保留执行位，`gradlew` 和所有 `.sh` 进仓库后是 `100644`，CI 上 `./gradlew` 直接 exit 126（Permission denied）。提交后务必用 `git ls-files -s <file>` 确认是 `100755`；发现不是就 `git update-index --chmod=+x <file>` 再提交。本项目 CI 曾连续多次红在这个原因上，而且被误判为"账号账单"。
 - **传 release 资产前先把本地文件改成规范文件名。** `gh 2.103.2` 会**忽略** `path#name` 重命名语法，资产直接用本地文件名；本仓库踩过一次（资产变成 `4647d62c-…` 前缀），只能删掉整个 release 重来。
 - **git 全局代理指向一个没在监听的端口时，push 会卡约 21 秒后报 `Could not connect to server`，而不是直接告诉你代理不可用。** 先 `Test-NetConnection 127.0.0.1 <port>` 判断代理是否活着，再用 `git -c http.proxy= push` 直连。
 - **git 走不通而 `api.github.com` 通时，可以用 `gh api` 提交**：建 blob → tree（`base_tree` 取远端 HEAD 的 tree）→ commit → `PATCH refs/heads/main`。用 `git cat-file commit <sha>` 取出原始 message 与 author/committer 时间戳一并传给 API，能复现出**完全相同**的 SHA（本仓库 a3e9884 已实测），不会造成本地与远端分叉。

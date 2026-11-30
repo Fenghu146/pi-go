@@ -334,8 +334,22 @@ async function viewSettings() {
     const pl = await api("/api/plugins");
     out.push(`<div class="card"><div class="dim">插件</div><pre style="margin:6px 0 0;overflow:auto;max-height:260px">${esc(JSON.stringify(pl, null, 2))}</pre></div>`);
   } catch (e) { out.push(`<div class="card err">插件：${esc(e.message)}</div>`); }
-  out.push(`<div class="card dim">rootfs 与 agent 安装见 docs/install.md。此页只做只读展示。</div>`);
+  out.push(`<div class="card dim">agent 与 rootfs 的安装说明见 docs/install.md。</div>`);
+  // The Android shell injects window.PigoHost; in a browser it is absent, so the
+  // same page degrades to read-only.
+  if (window.PigoHost && typeof window.PigoHost.reimportRootfs === "function") {
+    let current = "";
+    try { current = window.PigoHost.rootfsVersion(); } catch (e) { current = "?"; }
+    out.push(`<div class="card">
+      <div class="dim">rootfs</div>
+      <div style="margin:6px 0">当前版本：<strong>${esc(current)}</strong></div>
+      <button id="reimport">重新导入 rootfs</button>
+      <div class="dim" style="margin-top:8px">会替换沙箱系统（已装软件丢失），工作区文件保留。</div>
+    </div>`);
+  }
   $view.innerHTML = `<div class="pad">${out.join("")}</div>`;
+  const btn = document.getElementById("reimport");
+  if (btn) btn.onclick = () => window.PigoHost.reimportRootfs();
 }
 
 route();
