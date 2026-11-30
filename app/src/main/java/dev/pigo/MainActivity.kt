@@ -19,6 +19,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import dev.pigo.core.RootfsInstaller
+import dev.pigo.core.RuntimeProbe
 
 /**
  * Pi-go's Android side is a shell: import the rootfs, host the control plane's
@@ -34,6 +35,12 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Runs the exec probe from the app process itself: run-as lives in the
+        // runas_app domain, so an adb-side probe says nothing about untrusted_app.
+        Thread {
+            val outcome = RuntimeProbe.run(this)
+            if (!outcome.ok) android.util.Log.w("PigoProbe", RuntimeProbe.advice(outcome.detail.substringBefore(':')))
+        }.start()
         val debugInbox = BuildConfig.DEBUG && intent?.getBooleanExtra(EXTRA_DEBUG_INBOX, false) == true
         if (RootfsInstaller.isInstalled(this) && !debugInbox) {
             showShell()

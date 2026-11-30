@@ -11,8 +11,12 @@ android {
 
     defaultConfig {
         applicationId = "dev.pigo"
-        minSdk = 29
-        targetSdk = 36
+        // Must stay <= targetSdk: the runtime-exec decision needs targetSdk 28.
+        minSdk = 28
+        // 28 on purpose: SELinux refuses execute of app-data files for targetSdk >= 29
+        // (untrusted_app), and proot has to execve the guest binaries in files/rootfs.
+        // See docs/decisions/targetsdk-28.md.
+        targetSdk = 28
         versionCode = 2
         versionName = "0.1.1"
         // Default rootfs base URL; the wizard's sideload path does not need it.
