@@ -1,0 +1,344 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>pi-go</title>
+<link rel="stylesheet" href="/xterm.css">
+<style>
+  :root { color-scheme: dark; --bg:#0f1115; --fg:#e6e6e6; --dim:#8b93a1; --line:#232733; --acc:#4c9aff; --bad:#ff6b6b; --ok:#3fb950; }
+  * { box-sizing: border-box; }
+  html, body { margin:0; height:100%; background:var(--bg); color:var(--fg); font:14px/1.5 -apple-system,system-ui,"Segoe UI",Roboto,"Noto Sans SC",sans-serif; }
+  body { display:flex; flex-direction:column; }
+  header { display:flex; gap:4px; padding:8px; border-bottom:1px solid var(--line); flex:0 0 auto; }
+  header a { padding:6px 12px; border-radius:8px; color:var(--dim); text-decoration:none; }
+  header a.on { background:#1b2030; color:var(--fg); }
+  main { flex:1 1 auto; min-height:0; display:flex; flex-direction:column; }
+  .pad { padding:12px; overflow:auto; }
+  .row { display:flex; gap:8px; align-items:center; }
+  .grow { flex:1 1 auto; min-width:0; }
+  button { background:#1b2030; color:var(--fg); border:1px solid var(--line); border-radius:8px; padding:7px 12px; font:inherit; }
+  button:disabled { opacity:.5; }
+  button.primary { border-color:var(--acc); color:var(--acc); }
+  input[type=text] { flex:1 1 auto; background:#141821; color:var(--fg); border:1px solid var(--line); border-radius:8px; padding:8px 10px; font:inherit; min-width:0; }
+  .card { border:1px solid var(--line); border-radius:10px; padding:10px 12px; margin-bottom:8px; background:#12151d; }
+  .dim { color:var(--dim); }
+  .err { color:var(--bad); }
+  .ok { color:var(--ok); }
+  .msg { white-space:pre-wrap; word-break:break-word; }
+  details.tool { border:1px solid var(--line); border-radius:8px; margin:8px 0; background:#141821; }
+  details.tool > summary { cursor:pointer; padding:8px 10px; color:var(--dim); }
+  details.tool pre { margin:0; padding:0 10px 10px; overflow:auto; max-height:340px; font-size:12px; }
+  #composer { display:flex; gap:8px; padding:8px; border-top:1px solid var(--line); flex:0 0 auto; flex-wrap:nowrap; }
+  #composer input { flex:1 1 0; min-width:0; width:0; }
+  #composer button { flex:0 0 auto; white-space:nowrap; }
+  #term { height:100%; padding:6px; background:#0b0d12; }
+  .empty { color:var(--dim); padding:24px 12px; text-align:center; }
+</style>
+</head>
+<body>
+<header>
+  <a href="#/sessions" data-nav="sessions">会话</a>
+  <a href="#/terminal" data-nav="terminal">终端</a>
+  <a href="#/settings" data-nav="settings">设置</a>
+</header>
+<main id="view"></main>
+<script src="/xterm.js"></script>
+<script src="/addon-fit.js"></script>
+<script>
+"use strict";
+
+/* ---------- token ---------- */
+// The Android shell opens http://127.0.0.1:8787/#token=<token>; it is the only
+// place the WebView receives the credential. Stored for the session, then the
+// fragment is cleared so it does not linger in history.
+const token = (() => {
+  const q = new URLSearchParams(location.search).get("token");
+  const m = location.hash.match(/[#&]token=([^&]+)/);
+  const t = q || (m && decodeURIComponent(m[1])) || sessionStorage.getItem("pigo.token") || "";
+  if (t) sessionStorage.setItem("pigo.token", t);
+  if (m) history.replaceState(null, "", "#/sessions");
+  return t;
+})();
+
+const $view = document.getElementById("view");
+const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+async function api(path, opts = {}) {
+  const headers = Object.assign({}, opts.headers || {});
+  if (token) headers["X-Pigo-Token"] = token;
+  if (opts.body) headers["Content-Type"] = "application/json";
+  const res = await fetch(path, Object.assign({}, opts, { headers }));
+  const text = await res.text();
+  let data;
+  try { data = text ? JSON.parse(text) : null; } catch { data = text; }
+  if (!res.ok) {
+    const msg = (data && (data.error || data.message)) || text || res.statusText;
+    throw new Error("HTTP " + res.status + ": " + msg);
+  }
+  return data;
+}
+
+const post = (p, body) => api(p, { method: "POST", body: JSON.stringify(body || {}) });
+
+/* ---------- router ---------- */
+const routes = [
+  { re: /^#\/sessions$/, render: viewSessions },
+  { re: /^#\/chat\/(.+)$/, render: viewChat },
+  { re: /^#\/terminal$/, render: viewTerminal },
+  { re: /^#\/settings$/, render: viewSettings },
+];
+
+let cleanup = null;
+function route() {
+  if (cleanup) { try { cleanup(); } catch {} cleanup = null; }
+  const hash = location.hash || "#/sessions";
+  const hit = routes.find((r) => r.re.test(hash));
+  const name = hit ? hash.split("/")[1] : "sessions";
+  document.querySelectorAll("header a").forEach((a) => a.classList.toggle("on", a.dataset.nav === name));
+  if (!hit) { location.hash = "#/sessions"; return; }
+  hit.render(hash);
+}
+window.addEventListener("hashchange", route);
+
+/* ---------- sessions ---------- */
+async function viewSessions() {
+  $view.innerHTML = `<div class="pad"><div class="empty">加载中…</div></div>`;
+  let data;
+  try { data = await api("/api/sessions"); } catch (e) {
+    $view.innerHTML = `<div class="pad"><div class="err">${esc(e.message)}</div><div class="dim" style="margin-top:8px">控制面没起来或 token 不对。</div></div>`;
+    return;
+  }
+  const list = (data && (data.sessions || data)) || [];
+  const items = Array.isArray(list) ? list : [];
+  $view.innerHTML = `
+    <div class="pad">
+      <div class="row" style="margin-bottom:10px">
+        <div class="grow dim">${items.length} 个会话</div>
+        <button id="new">新建</button>
+      </div>
+      <div id="list">${items.length ? items.map(sessionCard).join("") : `<div class="empty">还没有会话</div>`}</div>
+    </div>`;
+  document.getElementById("new").onclick = async () => {
+    try {
+      const s = await post("/api/sessions", { name: "session-" + new Date().toISOString().slice(11, 19), agent: "pi", model: "", permission: "" });
+      const id = (s && (s.id || s.name || s.sessionId)) || "";
+      if (id) location.hash = "#/chat/" + encodeURIComponent(id);
+      else route();
+    } catch (e) { alert(e.message); }
+  };
+  document.querySelectorAll("[data-open]").forEach((el) => {
+    el.onclick = () => { location.hash = "#/chat/" + encodeURIComponent(el.dataset.open); };
+  });
+}
+
+function sessionCard(s) {
+  const id = s.id || s.name || s.sessionId || "";
+  const agent = s.agent || s.adapter || "";
+  const state = s.state || s.status || "";
+  const title = s.title || s.name || id;
+  const sub = [agent, state].filter(Boolean).join(" · ");
+  return `<div class="card" data-open="${esc(id)}" style="cursor:pointer">
+    <div><strong>${esc(title)}</strong></div>
+    <div class="dim">${esc(sub || id)}</div>
+  </div>`;
+}
+
+/* ---------- chat ---------- */
+async function viewChat(hash) {
+  const id = decodeURIComponent(hash.replace("#/chat/", ""));
+  $view.innerHTML = `
+    <div class="pad grow" id="stream"><div class="empty">连接中…</div></div>
+    <div id="composer">
+      <input type="text" id="text" placeholder="发消息…" autocomplete="off">
+      <button id="send" class="primary">发送</button>
+      <button id="stop">中断</button>
+    </div>`;
+
+  const stream = document.getElementById("stream");
+  const input = document.getElementById("text");
+  const send = document.getElementById("send");
+  const stop = document.getElementById("stop");
+
+  let current = null;      // 当前 assistant 文本节点
+  let currentText = "";
+  const tools = new Map();
+  let autoScroll = true;
+  stream.addEventListener("scroll", () => {
+    autoScroll = stream.scrollTop + stream.clientHeight >= stream.scrollHeight - 40;
+  });
+  const bottom = () => { if (autoScroll) stream.scrollTop = stream.scrollHeight; };
+  const clearEmpty = () => { const e = stream.querySelector(".empty"); if (e) e.remove(); };
+
+  function addTurn(text) {
+    clearEmpty();
+    const div = document.createElement("div");
+    div.className = "card msg";
+    div.textContent = text;
+    stream.appendChild(div);
+    bottom();
+    return div;
+  }
+
+  function addTool(ev) {
+    clearEmpty();
+    const key = ev.toolCallId || ev.id || ev.name || String(tools.size);
+    let entry = tools.get(key);
+    if (!entry) {
+      const det = document.createElement("details");
+      det.className = "tool";
+      const sum = document.createElement("summary");
+      sum.textContent = "工具 · " + (ev.name || ev.tool || "call");
+      const pre = document.createElement("pre");
+      det.appendChild(sum); det.appendChild(pre);
+      stream.appendChild(det);
+      entry = { det, sum, pre, name: ev.name || ev.tool || "call" };
+      tools.set(key, entry);
+    }
+    const payload = ev.input != null ? ev.input : ev.args != null ? ev.args : ev;
+    if (ev.state === "ok" || ev.state === "error" || ev.type === "tool_result") {
+      const state = ev.state || (ev.isError ? "error" : "ok");
+      entry.sum.textContent = "工具 · " + entry.name + " · " + state;
+      entry.sum.classList.toggle("err", state === "error");
+      if (state === "error") entry.det.open = true;
+    }
+    try { entry.pre.textContent = JSON.stringify(payload, null, 2); } catch { entry.pre.textContent = String(payload); }
+    bottom();
+  }
+
+  const handle = (ev) => {
+    if (!ev || typeof ev !== "object") return;
+    switch (ev.type) {
+      case "assistant_delta": {
+        const delta = ev.text || ev.delta || "";
+        if (!delta) return;
+        if (!current) { current = addTurn(""); currentText = ""; }
+        currentText += delta;
+        current.textContent = currentText;
+        bottom();
+        return;
+      }
+      case "assistant_message": {
+        const text = ev.text || (ev.message && ev.message.text) || "";
+        if (current) { current.textContent = text; currentText = text; current = null; }
+        else if (text) addTurn(text);
+        return;
+      }
+      case "tool_call":
+      case "tool_result":
+        addTool(ev);
+        return;
+      case "turn_end":
+      case "status":
+        if (ev.type === "turn_end" || (ev.state && ev.state !== "busy")) {
+          current = null;
+          send.disabled = false;
+        }
+        return;
+      case "log":
+        clearEmpty();
+        const line = document.createElement("div");
+        line.className = "dim";
+        line.textContent = (ev.text || ev.message || "").slice(0, 500);
+        stream.appendChild(line);
+        bottom();
+        return;
+      default:
+        // Unknown event types are kept as raw lines rather than dropped: the
+        // protocol is wider than this view.
+        clearEmpty();
+        const raw = document.createElement("details");
+        raw.className = "tool";
+        raw.innerHTML = `<summary>${esc(ev.type || "event")}</summary><pre>${esc(JSON.stringify(ev, null, 2))}</pre>`;
+        stream.appendChild(raw);
+        bottom();
+    }
+  };
+
+  // Events ride the same WebSocket upgrade as the terminal; EventSource would
+  // be rejected with 400 because the endpoint is a WS handler.
+  const wsProto = location.protocol === "https:" ? "wss" : "ws";
+  const wsQs = token ? "?token=" + encodeURIComponent(token) : "";
+  const ws = new WebSocket(wsProto + "://" + location.host + "/api/sessions/" + encodeURIComponent(id) + "/events" + wsQs);
+  ws.onopen = () => { clearEmpty(); };
+  ws.onmessage = (m) => { try { handle(JSON.parse(m.data)); } catch { handle(m.data); } };
+  ws.onclose = () => { addTurn("连接已关闭"); };
+
+  async function doSend() {
+    const text = input.value.trim();
+    if (!text) return;
+    input.value = "";
+    addTurn("你：" + text);
+    send.disabled = true;
+    current = null;
+    try { await post("/api/sessions/" + encodeURIComponent(id) + "/messages", { text }); }
+    catch (e) { addTurn("发送失败：" + e.message); }
+    finally { send.disabled = false; }
+  }
+
+  send.onclick = doSend;
+  input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); doSend(); } });
+  stop.onclick = async () => {
+    try { await post("/api/sessions/" + encodeURIComponent(id) + "/interrupt", {}); }
+    catch (e) { addTurn("中断失败：" + e.message); }
+  };
+
+  cleanup = () => ws.close();
+}
+
+/* ---------- terminal ---------- */
+function viewTerminal() {
+  $view.innerHTML = `<div id="term"></div>`;
+  const el = document.getElementById("term");
+  const term = new Terminal({
+    convertEol: false,
+    fontFamily: "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
+    fontSize: 13,
+    theme: { background: "#0b0d12", foreground: "#e6e6e6" },
+  });
+  const fit = new FitAddon.FitAddon();
+  term.loadAddon(fit);
+  term.open(el);
+  fit.fit();
+
+  const proto = location.protocol === "https:" ? "wss" : "ws";
+  const qs = new URLSearchParams({ cols: String(term.cols), rows: String(term.rows) });
+  if (token) qs.set("token", token);
+  const ws = new WebSocket(proto + "://" + location.host + "/api/term?" + qs);
+  ws.binaryType = "arraybuffer";
+
+  ws.onmessage = (m) => {
+    if (typeof m.data === "string") term.write(m.data);
+    else term.write(new Uint8Array(m.data));
+  };
+  ws.onclose = () => term.write("\r\n\x1b[31m[连接已关闭]\x1b[0m\r\n");
+
+  const enc = new TextEncoder();
+  term.onData((d) => { if (ws.readyState === WebSocket.OPEN) ws.send(enc.encode(d)); });
+  const onResize = () => { try { fit.fit(); } catch {} };
+  window.addEventListener("resize", onResize);
+
+  cleanup = () => { window.removeEventListener("resize", onResize); try { ws.close(); } catch {} term.dispose(); };
+  term.focus();
+}
+
+/* ---------- settings ---------- */
+async function viewSettings() {
+  $view.innerHTML = `<div class="pad"><div class="empty">加载中…</div></div>`;
+  const out = [];
+  try {
+    const st = await api("/api/status");
+    out.push(`<div class="card"><div class="dim">状态</div><pre style="margin:6px 0 0;overflow:auto;max-height:260px">${esc(JSON.stringify(st, null, 2))}</pre></div>`);
+  } catch (e) { out.push(`<div class="card err">状态：${esc(e.message)}</div>`); }
+  try {
+    const pl = await api("/api/plugins");
+    out.push(`<div class="card"><div class="dim">插件</div><pre style="margin:6px 0 0;overflow:auto;max-height:260px">${esc(JSON.stringify(pl, null, 2))}</pre></div>`);
+  } catch (e) { out.push(`<div class="card err">插件：${esc(e.message)}</div>`); }
+  out.push(`<div class="card dim">rootfs 与 agent 安装见 docs/install.md。此页只做只读展示。</div>`);
+  $view.innerHTML = `<div class="pad">${out.join("")}</div>`;
+}
+
+route();
+</script>
+</body>
+</html>

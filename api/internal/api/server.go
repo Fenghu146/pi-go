@@ -25,6 +25,7 @@ import (
 	"github.com/pi-go/pi-go/api/internal/state"
 	"github.com/pi-go/pi-go/api/internal/sysinfo"
 	"github.com/pi-go/pi-go/api/internal/term"
+	"github.com/pi-go/pi-go/api/internal/webui"
 )
 
 type Server struct {
@@ -92,8 +93,13 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/sessions/{id}/events", s.handleSessionEvents)
 	mux.HandleFunc("GET /api/plugins", s.handlePlugins)
 	mux.HandleFunc("POST /api/plugins/action", s.handlePluginAction)
+	ui := webui.Handler()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		fail(w, http.StatusNotFound, "not_found", "no route "+r.Method+" "+r.URL.Path)
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			fail(w, http.StatusNotFound, "not_found", "no route "+r.Method+" "+r.URL.Path)
+			return
+		}
+		ui.ServeHTTP(w, r)
 	})
 	return logRequests(mux)
 }
