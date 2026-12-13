@@ -63,7 +63,7 @@ jobs:
           ls -l app/build/outputs/apk/debug/
           unzip -l app/build/outputs/apk/debug/app-debug.apk | head -20
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: pigo-apk-${{ github.sha }}
           path: app/build/outputs/apk/debug/*.apk
