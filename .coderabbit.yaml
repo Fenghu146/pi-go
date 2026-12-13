@@ -1,0 +1,20 @@
+# CodeRabbit configuration for pi-go
+language: "en-US"
+tone_instructions: "Be concise and technical. Only flag real bugs, correctness, security/isolation boundary violations, and resource leaks. Skip style nitpicks, praise, and poetry."
+reviews:
+  profile: "chill"
+  request_changes_workflow: false
+  high_level_summary: true
+  poem: false
+  review_status: true
+  collapse_walkthrough: true
+  auto_review:
+    enabled: true
+    drafts: false
+  path_instructions:
+    - path: "**/*.go"
+      instructions: "Go control plane: watch for goroutine/channel leaks, missing context cancellation, unchecked errors on filesystem/process operations, and any weakening of the sandbox bind-mount whitelist or permission tiers."
+    - path: "app/**/*.kt"
+      instructions: "Android shell: watch for permission scope creep, exported components, and anything that grants the sandbox access beyond its private directory."
+chat:
+  art: false
