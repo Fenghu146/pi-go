@@ -50,7 +50,7 @@ dependencies {
     // The UI is served by the Go control plane and rendered in a WebView. No
     // native-library dependencies here on purpose (see AGENTS.md): rootfs
     // archives are gzip, decompressed with java.util.zip.
-    implementation("org.apache.commons:commons-compress:1.27.1")
+    implementation("org.apache.commons:commons-compress:1.28.0")
 
     testImplementation("junit:junit:4.13.2")
 }
